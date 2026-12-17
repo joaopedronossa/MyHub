@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permissões básicas do MyHub e da captura rápida.",
+  "windows": ["main", "quick-capture"],
+  "permissions": ["core:default"]
+}
