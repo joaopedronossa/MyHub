@@ -153,6 +153,7 @@ impl Database {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
             .await?;
         migrate(&conn).await?;
+        games::upgrade_insecure_game_covers(&conn).await?;
         Ok(DbHandle {
             conn,
             _db: db,

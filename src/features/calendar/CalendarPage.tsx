@@ -80,12 +80,12 @@ export function CalendarPage() {
           </div>
         ) : (
           <div className="overflow-x-auto p-1">
-            <div className="grid min-h-72 min-w-[840px] grid-cols-7 divide-x divide-subtle">
+            <div className="grid min-h-[34rem] min-w-[840px] grid-cols-7 divide-x divide-subtle xl:min-h-[40rem]">
               {days.map((day, index) => {
                 const current = day.date.getTime() === today.getTime();
                 const label = "Novo evento em " + dayFormat.format(day.date);
                 return (
-                  <div key={day.date.getTime()} className={`min-w-0 px-1.5 xl:px-2 ${current ? "rounded-xl bg-focus/5" : ""}`}>
+                  <div key={day.date.getTime()} className={`flex min-w-0 flex-col px-1.5 pb-3 xl:px-2 ${current ? "rounded-xl bg-focus/5" : ""}`}>
                     <button className={`mb-3 flex w-full items-center justify-between rounded-xl px-2 py-2 hover:bg-elevated
                       ${current ? "bg-focus/15 text-focus" : "text-secondary"}`}
                       aria-label={label} title={label} aria-current={current ? "date" : undefined}

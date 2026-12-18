@@ -8,18 +8,21 @@ import {
   type GameItem, type GameNowPlaying, type GameSource, type GameSyncSummary, type MediaStatus,
 } from "@/lib/tauri";
 import { useUIStore } from "@/stores/uiStore";
-import { GameDrawer, gameStatuses, gameStatusLabels } from "./GameDrawer";
+import { GameDrawer, gameStatusLabels } from "./GameDrawer";
 import { MediaCover } from "./MediaCover";
 
 const playedDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short" });
 
-const statusFilterLabels = {
+type GameStatusFilter = "all" | Exclude<MediaStatus, "done">;
+
+const statusFilterOptions: readonly GameStatusFilter[] = ["all", "active", "queue", "paused"];
+
+const statusFilterLabels: Record<GameStatusFilter, string> = {
   all: "Todos",
   active: "Jogando",
   queue: "Quero jogar",
   paused: "Pausados",
-  done: "Zerados",
-} as const;
+};
 
 const sourceLabels: Record<GameSource | "all", string> = {
   all: "Todas",
@@ -127,7 +130,7 @@ export function GameNow() {
   const steam = useSteamStatus();
   const xbox = useXboxStatus();
   const anyConnected = steam.data?.connected === true || xbox.data?.connected === true;
-  const live = useGamesNowPlaying(anyConnected);
+  const live = useGamesNowPlaying(anyConnected, false);
   const game = useGameNow();
   const active = live.data?.[0];
 
@@ -149,7 +152,7 @@ export function GameNow() {
 
 export function GamesSection() {
   const navigate = useUIStore((state) => state.navigate);
-  const [statusFilter, setStatusFilter] = useState<MediaStatus | "all">("all");
+  const [statusFilter, setStatusFilter] = useState<GameStatusFilter>("all");
   const [sourceFilter, setSourceFilter] = useState<GameSource | "all">("all");
   const [drawer, setDrawer] = useState<GameItem | "new" | null>(null);
   const [notice, setNotice] = useState("");
@@ -159,7 +162,7 @@ export function GamesSection() {
   const xbox = useXboxStatus();
   const steamConnected = steam.data?.connected === true;
   const xboxConnected = xbox.data?.connected === true;
-  const live = useGamesNowPlaying(steamConnected || xboxConnected);
+  const live = useGamesNowPlaying(steamConnected || xboxConnected, false);
   const library = useGames();
 
   const syncSteam = useDataMutation(() => steamSync(), "games");
@@ -247,7 +250,7 @@ export function GamesSection() {
       </section>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Choices<MediaStatus | "all"> label="Filtrar jogos por status" options={["all", ...gameStatuses]}
+        <Choices<GameStatusFilter> label="Filtrar jogos por status" options={statusFilterOptions}
           labels={statusFilterLabels} value={statusFilter} onChange={setStatusFilter} />
         <Choices<GameSource | "all"> label="Filtrar jogos por origem" options={["all", "steam", "xbox", "manual"]}
           labels={sourceLabels} value={sourceFilter} onChange={setSourceFilter} />

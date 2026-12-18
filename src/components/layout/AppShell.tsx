@@ -3,7 +3,7 @@ import { Search, Settings } from "lucide-react";
 import { useUIStore } from "@/stores/uiStore";
 import { useFocusStore } from "@/stores/focusStore";
 import { useHealth } from "@/lib/health";
-import { SpotifyPill } from "@/features/media/SpotifyPill";
+import { ActivityPill } from "@/features/media/ActivityPill";
 import { CommandPalette } from "./CommandPalette";
 
 const navigation = [
@@ -18,9 +18,8 @@ function Brand() {
   return (
     <div className="flex items-center gap-1.5 text-xl font-bold tracking-tight">
       <svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32" className="text-focus">
-        <path d="M7 23V9l9 9 9-9v14" fill="none" stroke="currentColor"
+        <path d="M12 7H23V17L15 25L8 18" fill="none" stroke="currentColor"
           strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="16" cy="24" r="2" fill="currentColor" />
       </svg>
       <span className="hidden sm:inline">MyHub</span>
     </div>
@@ -70,7 +69,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             ))}
           </nav>
           <div className="ml-auto flex min-w-0 items-center gap-3 lg:gap-4">
-            <SpotifyPill />
+            <ActivityPill />
             <button className="nav-item border border-subtle bg-surface text-[13px]"
               aria-label="Buscar" aria-keyshortcuts="Control+k" onClick={() => setSearchOpen(true)}>
               <Search size={16} className="md:hidden" />

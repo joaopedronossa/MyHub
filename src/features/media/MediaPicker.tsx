@@ -1,8 +1,10 @@
+import { useEffect, useRef } from "react";
 import { Choices } from "@/components/Choices";
 import { useMediaNow } from "@/lib/queryKeys";
 import { GameNow } from "./GamesSection";
 import { MediaCard } from "./MediaCard";
 import { MusicNow } from "./MusicSection";
+import { useLiveActivity, type LiveActivityKind } from "./useLiveActivity";
 import { useUIStore } from "@/stores/uiStore";
 
 const kinds = ["book", "series", "movie", "game", "music"] as const;
@@ -26,6 +28,19 @@ function MediaNow({ kind }: { kind: keyof typeof empty }) {
 export function MediaPicker({ compact = false }: { compact?: boolean }) {
   const media = useUIStore((state) => state.media);
   const setMedia = useUIStore((state) => state.setMedia);
+  const { liveKind } = useLiveActivity(false);
+  const lastLiveKind = useRef<LiveActivityKind>(null);
+
+  useEffect(() => {
+    if (!compact) return;
+    if (liveKind && liveKind !== lastLiveKind.current) {
+      lastLiveKind.current = liveKind;
+      setMedia(liveKind);
+    } else if (!liveKind) {
+      lastLiveKind.current = null;
+    }
+  }, [compact, liveKind, setMedia]);
+
   return (
     <>
       <Choices label="Tipo de mídia" options={kinds} labels={compact ? singular : plural}

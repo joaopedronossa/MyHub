@@ -2,8 +2,8 @@ use super::{invalid_response, secrets::STEAM_API_KEY, IntegrationsState};
 use crate::{
     db::{
         games::{
-            GameNowPlaying, GameSource, GameSyncSummary, SyncedGameEntry, STEAM_AVATAR, STEAM_ID,
-            STEAM_LAST_SYNC, STEAM_PERSONA, STEAM_PROFILE,
+            GameNowPlaying, GameSource, GameSyncSummary, SyncedGameEntry, MIN_PLAYTIME_MINUTES,
+            STEAM_AVATAR, STEAM_ID, STEAM_LAST_SYNC, STEAM_PERSONA, STEAM_PROFILE,
         },
         timestamp, Database,
     },
@@ -211,12 +211,10 @@ pub(crate) fn merge_steam_games(
                 last_played_at: last_played,
             });
     }
-    // Ignora jogos da biblioteca Steam que nunca foram abertos para não poluir "Quero jogar".
+    // Ignora jogos da biblioteca Steam com até 10 minutos jogados para manter a lista relevante.
     let mut list: Vec<_> = by_app
         .into_values()
-        .filter(|g| {
-            g.playtime_minutes > 0 || g.playtime_recent_minutes > 0 || g.last_played_at.is_some()
-        })
+        .filter(|g| g.playtime_minutes > MIN_PLAYTIME_MINUTES)
         .collect();
     list.sort_by(|a, b| {
         b.playtime_recent_minutes
@@ -470,7 +468,20 @@ impl IntegrationsState {
             return Ok(None);
         };
         let player = self.fetch_steam_player(&api_key, &steam_id).await?;
-        Ok(player_now_playing(&player))
+        let Some(mut playing) = player_now_playing(&player) else {
+            return Ok(None);
+        };
+        if let Ok((Some(stored_cover), _)) = db
+            .find_game_presence_match(
+                GameSource::Steam,
+                playing.external_id.as_deref(),
+                &playing.title,
+            )
+            .await
+        {
+            playing.cover_url = Some(stored_cover);
+        }
+        Ok(Some(playing))
     }
 
     pub async fn disconnect_steam(&self, db: &Database) -> Result<()> {
@@ -530,6 +541,20 @@ mod tests {
                 playtime_2weeks: 0,
                 rtime_last_played: None,
             },
+            SteamGameRaw {
+                appid: 100001,
+                name: Some("Teste Curto".into()),
+                playtime_forever: 10,
+                playtime_2weeks: 10,
+                rtime_last_played: Some(1_740_000_000),
+            },
+            SteamGameRaw {
+                appid: 100002,
+                name: Some("Onze Minutos".into()),
+                playtime_forever: 11,
+                playtime_2weeks: 0,
+                rtime_last_played: Some(1_690_000_000),
+            },
         ];
         let recent = vec![SteamGameRaw {
             appid: 1245620,
@@ -539,7 +564,11 @@ mod tests {
             rtime_last_played: None,
         }];
         let merged = merge_steam_games(owned, recent);
-        assert_eq!(merged.len(), 2);
+        assert_eq!(merged.len(), 3);
+        let titles: Vec<&str> = merged.iter().map(|g| g.title.as_str()).collect();
+        assert!(!titles.contains(&"Nunca Jogado"));
+        assert!(!titles.contains(&"Teste Curto"));
+        assert!(titles.contains(&"Onze Minutos"));
         assert_eq!(merged[0].title, "Elden Ring");
         assert_eq!(merged[0].playtime_minutes, 3260);
         assert_eq!(merged[0].playtime_recent_minutes, 180);

@@ -68,7 +68,7 @@ export function DayButton({ day, today, selected, onSelect, compact, muted }: {
     <button aria-label={label} aria-pressed={selected} aria-current={today ? "date" : undefined}
       onClick={() => onSelect(date)}
       className={`flex w-full flex-col items-center justify-center gap-1 rounded-xl hover:bg-elevated
-        ${compact ? "py-2" : "h-16 lg:h-20"} ${today ? "ring-1 ring-inset ring-focus/70" : ""}
+        ${compact ? "py-2" : "h-24 lg:h-28 xl:h-32"} ${today ? "ring-1 ring-inset ring-focus/70" : ""}
         ${selected ? "bg-focus/15 font-semibold text-focus" : muted ? "text-muted" : "text-primary"}`}>
       {compact && <span className="text-xs text-secondary">{weekdays[date.getDay()]}</span>}
       <time className="text-base">{date.getDate()}</time>

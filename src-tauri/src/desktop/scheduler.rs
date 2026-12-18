@@ -82,7 +82,23 @@ async fn xbox(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
+async fn game_covers(app: &AppHandle) -> Result<()> {
+    let state = app.state::<IntegrationsState>();
+    let db = app.state::<Database>();
+    let updated = state.enrich_missing_game_covers(&db, false).await?;
+    if updated > 0 {
+        changed(app, Entity::Games);
+    }
+    Ok(())
+}
+
 pub fn start(app: &AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if game_covers(&handle).await.is_err() {
+            tracing::warn!("Não foi possível preencher capas ausentes dos jogos.");
+        }
+    });
     let handle = app.clone();
     // O setup é síncrono. O runtime do Tauri fornece o contexto Tokio.
     tauri::async_runtime::spawn(async move {
@@ -124,6 +140,9 @@ pub fn start(app: &AppHandle) {
             }
             if xbox_res.is_err() {
                 tracing::warn!("Não foi possível sincronizar os jogos do Xbox.")
+            }
+            if game_covers(&handle).await.is_err() {
+                tracing::warn!("Não foi possível preencher capas ausentes dos jogos.")
             }
         }
     });

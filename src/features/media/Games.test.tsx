@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "@/App";
 import * as ipc from "@/lib/tauri";
@@ -85,6 +85,13 @@ it("exibe jogos sincronizados da Steam e do Xbox com tempo, conquistas, Gamersco
   const xboxCard = within(screen.getByRole("article", { name: "Halo Infinite" }));
   expect(xboxCard.getByText("450 / 1.600 G")).toBeVisible();
   expect(xboxCard.getByText("30 / 120 conquistas · 25%")).toBeVisible();
+
+  const statusFilters = within(screen.getByRole("group", { name: "Filtrar jogos por status" }));
+  expect(statusFilters.getByRole("button", { name: "Todos" })).toBeVisible();
+  expect(statusFilters.getByRole("button", { name: "Jogando" })).toBeVisible();
+  expect(statusFilters.getByRole("button", { name: "Quero jogar" })).toBeVisible();
+  expect(statusFilters.getByRole("button", { name: "Pausados" })).toBeVisible();
+  expect(statusFilters.queryByRole("button", { name: "Zerados" })).toBeNull();
 
   await user.click(screen.getByRole("button", { name: "Xbox" }));
   expect(screen.queryByRole("article", { name: "Elden Ring" })).toBeNull();
@@ -196,4 +203,56 @@ it("conecta Steam e Xbox nos Ajustes limpando as chaves imediatamente e exige co
   expect(xboxKey).toHaveValue("");
   expect(await xboxPanel.findByText("Conectado")).toBeVisible();
   expect(xboxPanel.getByText("JoaoXbox")).toBeVisible();
+});
+
+it("atualiza o hub automaticamente para música quando ouve Spotify e prioriza jogo em caso de conflito", async () => {
+  vi.spyOn(ipc, "spotifyStatus").mockResolvedValue({
+    connected: true, clientId: "cliente", lastSyncedAt: null,
+    redirectUri: "http://127.0.0.1:43821/oauth/spotify/callback",
+  });
+  vi.spyOn(ipc, "spotifyNowPlaying").mockResolvedValue({
+    trackId: "1", title: "Oceano", artist: "Djavan", album: "Djavan ao vivo",
+    coverUrl: null, durationMs: 245000, progressMs: 63000, isPlaying: true, externalUrl: null,
+  });
+  vi.spyOn(ipc, "steamStatus").mockResolvedValue({
+    connected: true, steamId: "76561198012345678", personaName: "João",
+    avatarUrl: null, profileUrl: null, lastSyncedAt: syncedAt,
+  });
+  vi.spyOn(ipc, "gamesNowPlaying").mockResolvedValue([{
+    source: "steam", externalId: "1245620", title: "Elden Ring", platform: "Steam",
+    detail: null, coverUrl: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1245620/library_600x900.jpg",
+  }]);
+
+  start("inicio", "book");
+  const card = within(screen.getByRole("region", { name: "Mídia Agora" }));
+
+  // Conflito (jogo + música ao mesmo tempo): jogo tem prioridade na pílula e no card.
+  expect(await screen.findByRole("button", { name: "Elden Ring · Steam" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Oceano · Djavan" })).toBeNull();
+  expect(await card.findByText("Jogando agora · Steam")).toBeVisible();
+  expect(card.getByRole("button", { name: "Jogo" })).toHaveAttribute("aria-pressed", "true");
+
+  // Capa Steam faz fallback de library_600x900.jpg para header.jpg antes da inicial.
+  const img = card.getByRole("presentation", { hidden: true });
+  expect(img).toHaveAttribute("src", expect.stringContaining("/library_600x900.jpg"));
+  fireEvent.error(img);
+  expect(card.getByRole("presentation", { hidden: true })).toHaveAttribute("src", expect.stringContaining("/header.jpg"));
+});
+
+it("atualiza o hub automaticamente para música quando está ouvindo Spotify sem jogar", async () => {
+  vi.spyOn(ipc, "spotifyStatus").mockResolvedValue({
+    connected: true, clientId: "cliente", lastSyncedAt: null,
+    redirectUri: "http://127.0.0.1:43821/oauth/spotify/callback",
+  });
+  vi.spyOn(ipc, "spotifyNowPlaying").mockResolvedValue({
+    trackId: "1", title: "Oceano", artist: "Djavan", album: "Djavan ao vivo",
+    coverUrl: null, durationMs: 245000, progressMs: 63000, isPlaying: true, externalUrl: null,
+  });
+
+  start("inicio", "book");
+  const card = within(screen.getByRole("region", { name: "Mídia Agora" }));
+  expect(await screen.findByRole("button", { name: "Oceano · Djavan" })).toBeVisible();
+  expect(await card.findByText("Tocando agora")).toBeVisible();
+  expect(card.getByText("Oceano")).toBeVisible();
+  expect(card.getByRole("button", { name: "Música" })).toHaveAttribute("aria-pressed", "true");
 });

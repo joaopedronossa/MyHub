@@ -113,6 +113,9 @@ async fn refresh_and_disconnect_keep_private_values_out_of_settings() -> Result<
         spotify: Mutex::default(),
         steam: Mutex::default(),
         xbox: Mutex::default(),
+        covers: Mutex::default(),
+        cover_attempts: Mutex::default(),
+        xbox_presence_cache: Mutex::default(),
         flow: Flow::default(),
     };
     state.secrets.set(GOOGLE_SECRET, "private-secret")?;

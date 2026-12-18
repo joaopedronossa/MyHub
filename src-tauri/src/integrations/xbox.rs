@@ -2,8 +2,8 @@ use super::{invalid_response, secrets::XBOX_API_KEY, IntegrationsState};
 use crate::{
     db::{
         games::{
-            GameNowPlaying, GameSource, GameSyncSummary, SyncedGameEntry, XBOX_AVATAR,
-            XBOX_GAMERSCORE, XBOX_GAMERTAG, XBOX_LAST_SYNC, XBOX_XUID,
+            normalize_cover_url, GameNowPlaying, GameSource, GameSyncSummary, SyncedGameEntry,
+            XBOX_AVATAR, XBOX_GAMERSCORE, XBOX_GAMERTAG, XBOX_LAST_SYNC, XBOX_XUID,
         },
         Database,
     },
@@ -12,8 +12,10 @@ use crate::{
 use reqwest::StatusCode;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
+use std::time::{Duration, Instant};
 
 const OPENXBL_BASE: &str = "https://api.xbl.io/v2";
+const XBOX_PRESENCE_TTL: Duration = Duration::from_secs(45);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -245,7 +247,8 @@ pub(crate) fn parse_titles(body: &str) -> Result<Vec<SyncedGameEntry>> {
             platform: Some(format_platforms(&raw.devices)),
             cover_url: raw
                 .display_image
-                .filter(|u| u.starts_with("https://") || u.starts_with("http://")),
+                .as_deref()
+                .and_then(normalize_cover_url),
             external_url: None,
             playtime_minutes: 0,
             playtime_recent_minutes: 0,
@@ -397,6 +400,7 @@ impl IntegrationsState {
         ])
         .await?;
         let _ = self.sync_xbox(db).await;
+        *self.xbox_presence_cache.lock().await = None;
         self.xbox_status(db).await
     }
 
@@ -427,32 +431,38 @@ impl IntegrationsState {
         let Some(api_key) = self.secrets.get(XBOX_API_KEY)? else {
             return Ok(None);
         };
-        let body = self.xbox_get("/presence", &api_key).await?;
-        let Some(mut playing) = parse_presence(&body) else {
-            return Ok(None);
-        };
-        // Reaproveita a capa sincronizada localmente quando o título já existe na biblioteca.
-        if let Some(ext_id) = &playing.external_id {
-            if let Ok(games) = db
-                .list_games(crate::db::games::GameFilter {
-                    source: Some(GameSource::Xbox),
-                    status: None,
-                })
-                .await
-            {
-                if let Some(found) = games
-                    .into_iter()
-                    .find(|g| g.external_id.as_deref() == Some(ext_id.as_str()))
-                {
-                    playing.cover_url = found.cover_url;
-                }
+        if let Some((saved_at, cached)) = self.xbox_presence_cache.lock().await.as_ref() {
+            if saved_at.elapsed() < XBOX_PRESENCE_TTL {
+                return Ok(cached.clone());
             }
         }
+        let body = self.xbox_get("/presence", &api_key).await?;
+        let Some(mut playing) = parse_presence(&body) else {
+            *self.xbox_presence_cache.lock().await = Some((Instant::now(), None));
+            return Ok(None);
+        };
+        if let Ok((cover, in_steam)) = db
+            .find_game_presence_match(GameSource::Xbox, playing.external_id.as_deref(), &playing.title)
+            .await
+        {
+            if let Some(url) = cover {
+                playing.cover_url = Some(url);
+            }
+            if in_steam && playing.platform.as_deref() == Some("Xbox PC") {
+                playing.source = GameSource::Steam;
+                playing.platform = Some("Steam".into());
+            }
+        }
+        if playing.cover_url.is_none() {
+            playing.cover_url = self.resolve_cover_for_title(&playing.title).await;
+        }
+        *self.xbox_presence_cache.lock().await = Some((Instant::now(), Some(playing.clone())));
         Ok(Some(playing))
     }
 
     pub async fn disconnect_xbox(&self, db: &Database) -> Result<()> {
         self.secrets.delete(XBOX_API_KEY)?;
+        *self.xbox_presence_cache.lock().await = None;
         db.clear_game_source(GameSource::Xbox, "integrations.xbox.")
             .await
     }

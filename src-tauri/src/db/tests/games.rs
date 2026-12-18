@@ -254,3 +254,411 @@ async fn synced_games_upsert_preserves_manual_status_and_clears_by_source() -> R
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn deduplicates_steam_over_xbox_and_upgrades_http_covers() -> Result<()> {
+    let (_dir, db) = fixture().await?;
+    let recent_iso = timestamp(Utc::now() - Duration::days(1));
+
+    db.upsert_synced_games(
+        GameSource::Steam,
+        vec![
+            SyncedGameEntry {
+                external_id: "346900".into(),
+                title: "AdVenture Capitalist".into(),
+                platform: Some("Steam".into()),
+                cover_url: Some(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/346900/library_600x900.jpg"
+                        .into(),
+                ),
+                external_url: Some("https://store.steampowered.com/app/346900".into()),
+                playtime_minutes: 475,
+                playtime_recent_minutes: 30,
+                achievements_unlocked: None,
+                achievements_total: None,
+                gamerscore_current: None,
+                gamerscore_total: None,
+                last_played_at: Some(recent_iso.clone()),
+            },
+            SyncedGameEntry {
+                external_id: "444090".into(),
+                title: "Paladins".into(),
+                platform: Some("Steam".into()),
+                cover_url: Some(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/444090/library_600x900.jpg"
+                        .into(),
+                ),
+                external_url: None,
+                playtime_minutes: 872,
+                playtime_recent_minutes: 0,
+                achievements_unlocked: None,
+                achievements_total: None,
+                gamerscore_current: None,
+                gamerscore_total: None,
+                last_played_at: None,
+            },
+            SyncedGameEntry {
+                external_id: "2694490".into(),
+                title: "Path of Exile 2".into(),
+                platform: Some("Steam".into()),
+                cover_url: Some(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/2694490/library_600x900.jpg"
+                        .into(),
+                ),
+                external_url: None,
+                playtime_minutes: 26,
+                playtime_recent_minutes: 0,
+                achievements_unlocked: None,
+                achievements_total: None,
+                gamerscore_current: None,
+                gamerscore_total: None,
+                last_played_at: None,
+            },
+        ],
+        STEAM_LAST_SYNC,
+        &[],
+    )
+    .await?;
+
+    db.upsert_synced_games(
+        GameSource::Xbox,
+        vec![
+            SyncedGameEntry {
+                external_id: "2136800832".into(),
+                title: "AdVenture Capitalist!".into(),
+                platform: Some("Xbox PC".into()),
+                cover_url: None,
+                external_url: None,
+                playtime_minutes: 0,
+                playtime_recent_minutes: 0,
+                achievements_unlocked: Some(0),
+                achievements_total: Some(0),
+                gamerscore_current: Some(0),
+                gamerscore_total: Some(0),
+                last_played_at: Some(recent_iso.clone()),
+            },
+            SyncedGameEntry {
+                external_id: "1621625795".into(),
+                title: "Paladins: Champions of the Realm".into(),
+                platform: Some("Xbox PC".into()),
+                cover_url: None,
+                external_url: None,
+                playtime_minutes: 0,
+                playtime_recent_minutes: 0,
+                achievements_unlocked: Some(0),
+                achievements_total: Some(0),
+                gamerscore_current: Some(0),
+                gamerscore_total: Some(0),
+                last_played_at: None,
+            },
+            SyncedGameEntry {
+                external_id: "999001".into(),
+                title: "Path of Exile".into(),
+                platform: Some("Xbox PC".into()),
+                cover_url: Some("http://store-images.s-microsoft.com/image/poe.jpg".into()),
+                external_url: None,
+                playtime_minutes: 0,
+                playtime_recent_minutes: 0,
+                achievements_unlocked: Some(0),
+                achievements_total: Some(0),
+                gamerscore_current: Some(0),
+                gamerscore_total: Some(0),
+                last_played_at: None,
+            },
+            SyncedGameEntry {
+                external_id: "1885819086".into(),
+                title: "ARK: Survival Evolved".into(),
+                platform: Some("Xbox PC".into()),
+                cover_url: None,
+                external_url: None,
+                playtime_minutes: 0,
+                playtime_recent_minutes: 0,
+                achievements_unlocked: Some(0),
+                achievements_total: Some(0),
+                gamerscore_current: Some(0),
+                gamerscore_total: Some(0),
+                last_played_at: None,
+            },
+            SyncedGameEntry {
+                external_id: "983730484".into(),
+                title: "ARK: Survival Evolved".into(),
+                platform: Some("Xbox One · Xbox Series X|S".into()),
+                cover_url: Some("http://images-eds.xboxlive.com/image?url=ark".into()),
+                external_url: None,
+                playtime_minutes: 0,
+                playtime_recent_minutes: 0,
+                achievements_unlocked: Some(4),
+                achievements_total: Some(32),
+                gamerscore_current: Some(80),
+                gamerscore_total: Some(1000),
+                last_played_at: None,
+            },
+        ],
+        XBOX_LAST_SYNC,
+        &[],
+    )
+    .await?;
+
+    let all = db.list_games(GameFilter::default()).await?;
+    let titles: Vec<(&str, GameSource)> = all.iter().map(|g| (g.title.as_str(), g.source)).collect();
+    // Steam tem 3 jogos; Xbox deve mostrar apenas Path of Exile (distinto de PoE 2) e o ARK real (não o fantasma).
+    assert_eq!(all.len(), 5);
+    assert!(titles.contains(&("AdVenture Capitalist", GameSource::Steam)));
+    assert!(!titles.contains(&("AdVenture Capitalist!", GameSource::Xbox)));
+    assert!(!titles.contains(&("Paladins: Champions of the Realm", GameSource::Xbox)));
+    assert!(titles.contains(&("Path of Exile", GameSource::Xbox)));
+    assert!(titles.contains(&("Path of Exile 2", GameSource::Steam)));
+    let ark = all.iter().find(|g| g.title == "ARK: Survival Evolved").unwrap();
+    assert_eq!(ark.external_id.as_deref(), Some("983730484"));
+    assert_eq!(
+        ark.cover_url.as_deref(),
+        Some("https://images-eds-ssl.xboxlive.com/image?url=ark")
+    );
+    let poe = all.iter().find(|g| g.title == "Path of Exile").unwrap();
+    assert_eq!(
+        poe.cover_url.as_deref(),
+        Some("https://store-images.s-microsoft.com/image/poe.jpg")
+    );
+
+    // Filtrando por Xbox também oculta jogos jogados na Steam.
+    let xbox_only = db
+        .list_games(GameFilter {
+            source: Some(GameSource::Xbox),
+            status: None,
+        })
+        .await?;
+    assert_eq!(xbox_only.len(), 2);
+
+    // Capa Steam resolvida (ex.: header.jpg) não é sobrescrita por library_600x900.jpg em nova sync.
+    let adv_id = all
+        .iter()
+        .find(|g| g.title == "AdVenture Capitalist")
+        .unwrap()
+        .id
+        .clone();
+    db.set_game_cover(
+        &adv_id,
+        "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/346900/hash/header.jpg",
+    )
+    .await?;
+    db.upsert_synced_games(
+        GameSource::Steam,
+        vec![SyncedGameEntry {
+            external_id: "346900".into(),
+            title: "AdVenture Capitalist".into(),
+            platform: Some("Steam".into()),
+            cover_url: Some(
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/346900/library_600x900.jpg"
+                    .into(),
+            ),
+            external_url: None,
+            playtime_minutes: 490,
+            playtime_recent_minutes: 45,
+            achievements_unlocked: None,
+            achievements_total: None,
+            gamerscore_current: None,
+            gamerscore_total: None,
+            last_played_at: Some(recent_iso),
+        }],
+        STEAM_LAST_SYNC,
+        &[],
+    )
+    .await?;
+    let updated_adv = db
+        .list_games(GameFilter {
+            source: Some(GameSource::Steam),
+            status: None,
+        })
+        .await?
+        .into_iter()
+        .find(|g| g.id == adv_id)
+        .unwrap();
+    assert_eq!(
+        updated_adv.cover_url.as_deref(),
+        Some("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/346900/hash/header.jpg")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn filters_out_steam_games_up_to_ten_minutes_and_preserves_xbox_zero_playtime() -> Result<()> {
+    let (_dir, db) = fixture().await?;
+    let recent_iso = timestamp(Utc::now() - Duration::days(1));
+
+    // Insere jogos Steam com 10 min (deve ser ocultado e removido na sync), 11 min (mantido)
+    // e um com 5 min marcado manualmente (ocultado na leitura e não suprime título igual do Xbox).
+    db.upsert_synced_games(
+        GameSource::Steam,
+        vec![
+            SyncedGameEntry {
+                external_id: "100".into(),
+                title: "Steam Dez Minutos".into(),
+                platform: Some("Steam".into()),
+                cover_url: None,
+                external_url: None,
+                playtime_minutes: 10,
+                playtime_recent_minutes: 10,
+                achievements_unlocked: None,
+                achievements_total: None,
+                gamerscore_current: None,
+                gamerscore_total: None,
+                last_played_at: Some(recent_iso.clone()),
+            },
+            SyncedGameEntry {
+                external_id: "101".into(),
+                title: "Steam Onze Minutos".into(),
+                platform: Some("Steam".into()),
+                cover_url: None,
+                external_url: None,
+                playtime_minutes: 11,
+                playtime_recent_minutes: 11,
+                achievements_unlocked: None,
+                achievements_total: None,
+                gamerscore_current: None,
+                gamerscore_total: None,
+                last_played_at: Some(recent_iso.clone()),
+            },
+            SyncedGameEntry {
+                external_id: "102".into(),
+                title: "Shared Title".into(),
+                platform: Some("Steam".into()),
+                cover_url: None,
+                external_url: None,
+                playtime_minutes: 5,
+                playtime_recent_minutes: 5,
+                achievements_unlocked: None,
+                achievements_total: None,
+                gamerscore_current: None,
+                gamerscore_total: None,
+                last_played_at: Some(recent_iso.clone()),
+            },
+        ],
+        STEAM_LAST_SYNC,
+        &[],
+    )
+    .await?;
+
+    // Marca "Shared Title" da Steam como status_manual = 1.
+    db.conn
+        .lock()
+        .await
+        .execute(
+            "UPDATE games SET status_manual = 1 WHERE source = 'steam' AND external_id = '102'",
+            (),
+        )
+        .await?;
+
+    db.upsert_synced_games(
+        GameSource::Xbox,
+        vec![
+            SyncedGameEntry {
+                external_id: "200".into(),
+                title: "Xbox Sem Tempo".into(),
+                platform: Some("Xbox Series X|S".into()),
+                cover_url: None,
+                external_url: None,
+                playtime_minutes: 0,
+                playtime_recent_minutes: 0,
+                achievements_unlocked: Some(5),
+                achievements_total: Some(50),
+                gamerscore_current: Some(100),
+                gamerscore_total: Some(1000),
+                last_played_at: Some(recent_iso.clone()),
+            },
+            SyncedGameEntry {
+                external_id: "201".into(),
+                title: "Shared Title".into(),
+                platform: Some("Xbox Series X|S".into()),
+                cover_url: None,
+                external_url: None,
+                playtime_minutes: 0,
+                playtime_recent_minutes: 0,
+                achievements_unlocked: Some(1),
+                achievements_total: Some(20),
+                gamerscore_current: Some(15),
+                gamerscore_total: Some(500),
+                last_played_at: None,
+            },
+            SyncedGameEntry {
+                external_id: "202".into(),
+                title: "Xbox Dez Minutos".into(),
+                platform: Some("Xbox PC".into()),
+                cover_url: None,
+                external_url: None,
+                playtime_minutes: 10,
+                playtime_recent_minutes: 0,
+                achievements_unlocked: None,
+                achievements_total: None,
+                gamerscore_current: None,
+                gamerscore_total: None,
+                last_played_at: None,
+            },
+            SyncedGameEntry {
+                external_id: "203".into(),
+                title: "Xbox Onze Minutos".into(),
+                platform: Some("Xbox PC".into()),
+                cover_url: None,
+                external_url: None,
+                playtime_minutes: 11,
+                playtime_recent_minutes: 0,
+                achievements_unlocked: None,
+                achievements_total: None,
+                gamerscore_current: None,
+                gamerscore_total: None,
+                last_played_at: None,
+            },
+        ],
+        XBOX_LAST_SYNC,
+        &[],
+    )
+    .await?;
+
+    let manual = db
+        .create_game(CreateGameInput {
+            title: "Manual Backlog".into(),
+            platform: Some("PC".into()),
+            status: Some(MediaStatus::Queue),
+            cover_url: None,
+            external_url: None,
+            playtime_minutes: Some(0),
+            rating: None,
+            last_played_at: None,
+        })
+        .await?;
+
+    // Na leitura, Steam <= 10 já é ocultado imediatamente e não suprime o Xbox de mesmo título.
+    let all = db.list_games(GameFilter::default()).await?;
+    let titles: Vec<(&str, GameSource)> = all.iter().map(|g| (g.title.as_str(), g.source)).collect();
+    assert!(!titles.contains(&("Steam Dez Minutos", GameSource::Steam)));
+    assert!(!titles.contains(&("Shared Title", GameSource::Steam)));
+    assert!(titles.contains(&("Steam Onze Minutos", GameSource::Steam)));
+    assert!(titles.contains(&("Xbox Sem Tempo", GameSource::Xbox)));
+    assert!(titles.contains(&("Shared Title", GameSource::Xbox)));
+    assert!(!titles.contains(&("Xbox Dez Minutos", GameSource::Xbox)));
+    assert!(titles.contains(&("Xbox Onze Minutos", GameSource::Xbox)));
+    assert!(titles.contains(&(manual.title.as_str(), GameSource::Manual)));
+
+    // get_game_now também ignora Steam <= 10 min.
+    let now = db.get_game_now().await?.unwrap();
+    assert_eq!(now.title, "Steam Onze Minutos");
+
+    // Nova sync Steam remove registros automáticos com playtime_minutes <= 10 do SQLite,
+    // preservando o registro com status_manual = 1 (embora continue oculto na leitura).
+    db.upsert_synced_games(GameSource::Steam, vec![], STEAM_LAST_SYNC, &[])
+        .await?;
+    let mut rows = db
+        .conn
+        .lock()
+        .await
+        .query(
+            "SELECT external_id FROM games WHERE source = 'steam' ORDER BY external_id",
+            (),
+        )
+        .await?;
+    let mut remaining_ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        remaining_ids.push(row.get::<String>(0)?);
+    }
+    assert_eq!(remaining_ids, vec!["101", "102"]);
+    Ok(())
+}

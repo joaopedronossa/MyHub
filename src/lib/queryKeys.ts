@@ -132,10 +132,10 @@ export function useGameNow() {
   return useQuery({ queryKey: queryKeys.gameNow, queryFn: getGameNow, networkMode: "always" });
 }
 
-export function useGamesNowPlaying(enabled: boolean) {
+export function useGamesNowPlaying(enabled: boolean, poll = true) {
   return useQuery({
     queryKey: queryKeys.gamesNowPlaying, queryFn: gamesNowPlaying, enabled, retry: false,
-    staleTime: 60_000, refetchInterval: 60_000, refetchIntervalInBackground: false,
+    staleTime: 20_000, refetchInterval: poll ? 20_000 : false, refetchIntervalInBackground: false,
   });
 }
 

@@ -38,7 +38,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: https://covers.openlibrary.org https://static.tvmaze.com https://a.ltrbxd.com https://s.ltrbxd.com https://i.scdn.co https://*.steamstatic.com https://*.xboxlive.com https://*.s-microsoft.com https://*.xbox.com; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: https://covers.openlibrary.org https://static.tvmaze.com https://a.ltrbxd.com https://s.ltrbxd.com https://i.scdn.co https://*.steamstatic.com https://*.xboxlive.com https://*.s-microsoft.com https://*.microsoft.com https://*.xbox.com https://upload.wikimedia.org https://thumb.wikimedia.org; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {

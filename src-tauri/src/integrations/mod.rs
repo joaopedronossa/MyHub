@@ -1,3 +1,4 @@
+pub mod game_covers;
 pub mod google_calendar;
 pub mod letterboxd;
 pub mod oauth;
@@ -8,11 +9,14 @@ pub mod steam;
 pub mod tvmaze;
 pub mod xbox;
 
-use crate::error::{AppError, Result};
+use crate::{
+    db::games::GameNowPlaying,
+    error::{AppError, Result},
+};
 use open_library::BookSearchHit;
 use reqwest::{Client, RequestBuilder, StatusCode};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
@@ -25,6 +29,9 @@ pub struct IntegrationsState {
     pub spotify: Mutex<()>,
     pub steam: Mutex<()>,
     pub xbox: Mutex<()>,
+    pub covers: Mutex<()>,
+    pub(crate) cover_attempts: Mutex<HashSet<String>>,
+    pub(crate) xbox_presence_cache: Mutex<Option<(Instant, Option<GameNowPlaying>)>>,
     pub flow: oauth::Flow,
 }
 
@@ -37,6 +44,9 @@ impl IntegrationsState {
             spotify: Mutex::default(),
             steam: Mutex::default(),
             xbox: Mutex::default(),
+            covers: Mutex::default(),
+            cover_attempts: Mutex::default(),
+            xbox_presence_cache: Mutex::default(),
             flow: Default::default(),
         }
     }

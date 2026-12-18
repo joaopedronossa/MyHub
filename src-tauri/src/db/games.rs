@@ -4,6 +4,7 @@ use chrono::{Duration, Utc};
 use libsql::{params, Connection, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +141,267 @@ pub const XBOX_GAMERTAG: &str = "integrations.xbox.gamertag";
 pub const XBOX_GAMERSCORE: &str = "integrations.xbox.gamerscore";
 pub const XBOX_AVATAR: &str = "integrations.xbox.avatarUrl";
 pub const XBOX_LAST_SYNC: &str = "integrations.xbox.lastSyncedAt";
+pub const GAMES_COVERS_AUDITED_AT: &str = "integrations.games.coversAuditedAt";
+
+const EDITION_SUFFIXES: &[&str] = &[
+    " the final cut",
+    " definitive edition",
+    " anniversary edition",
+    " complete edition",
+    " game of the year edition",
+    " goty edition",
+    " reforged",
+    " lite",
+    " open beta",
+    " closed beta",
+    " demo",
+    " beta",
+];
+
+fn fold_latin(ch: char) -> Option<&'static str> {
+    Some(match ch {
+        'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' | 'Å' => "a",
+        'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => "e",
+        'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => "i",
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => "o",
+        'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => "u",
+        'ç' | 'Ç' => "c",
+        'ñ' | 'Ñ' => "n",
+        'ý' | 'ÿ' | 'Ý' | 'Ÿ' => "y",
+        'æ' | 'Æ' => "ae",
+        'œ' | 'Œ' => "oe",
+        'ß' => "ss",
+        _ => return None,
+    })
+}
+
+pub(crate) fn normalize_game_title(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut prev_space = true;
+    for ch in title.chars() {
+        if matches!(ch, '™' | '®' | '©') {
+            continue;
+        }
+        if let Some(folded) = fold_latin(ch) {
+            out.push_str(folded);
+            prev_space = false;
+        } else if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+pub(crate) fn canonical_game_key(title: &str) -> String {
+    let mut key = normalize_game_title(title);
+    for _ in 0..2 {
+        let mut trimmed = None;
+        for suffix in EDITION_SUFFIXES {
+            if let Some(prefix) = key.strip_suffix(suffix) {
+                if prefix.len() >= 4 {
+                    trimmed = Some(prefix.to_owned());
+                    break;
+                }
+            }
+        }
+        match trimmed {
+            Some(next) => key = next,
+            None => break,
+        }
+    }
+    key
+}
+
+pub(crate) fn normalize_cover_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("http://images-eds.xboxlive.com/") {
+        return Some(format!("https://images-eds-ssl.xboxlive.com/{rest}"));
+    }
+    if let Some(rest) = trimmed.strip_prefix("http://store-images.microsoft.com/") {
+        return Some(format!("https://store-images.s-microsoft.com/{rest}"));
+    }
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        return Some(format!("https://{rest}"));
+    }
+    trimmed
+        .starts_with("https://")
+        .then(|| trimmed.to_owned())
+}
+
+fn is_phantom_xbox_pc(item: &GameItem) -> bool {
+    item.source == GameSource::Xbox
+        && item.platform.as_deref() == Some("Xbox PC")
+        && item.achievements_unlocked.unwrap_or(0) == 0
+        && item.achievements_total.unwrap_or(0) == 0
+        && item.gamerscore_current.unwrap_or(0) == 0
+        && item.gamerscore_total.unwrap_or(0) == 0
+}
+
+fn xbox_richness(item: &GameItem) -> (bool, i64, i64, i64, bool, &str) {
+    (
+        !is_phantom_xbox_pc(item),
+        item.gamerscore_current.unwrap_or(0) + item.gamerscore_total.unwrap_or(0),
+        item.achievements_unlocked.unwrap_or(0) + item.achievements_total.unwrap_or(0),
+        item.playtime_minutes,
+        item.cover_url.is_some(),
+        item.last_played_at.as_deref().unwrap_or(""),
+    )
+}
+
+fn matches_steam_library(
+    item: &GameItem,
+    steam_exact: &HashSet<String>,
+    steam_canonical: &HashSet<String>,
+) -> bool {
+    let exact = normalize_game_title(&item.title);
+    if !exact.is_empty() && steam_exact.contains(&exact) {
+        return true;
+    }
+    let canonical = canonical_game_key(&item.title);
+    if !canonical.is_empty() && steam_canonical.contains(&canonical) {
+        return true;
+    }
+    if is_phantom_xbox_pc(item) {
+        if let Some((prefix, _)) = item.title.split_once(':') {
+            let norm_prefix = normalize_game_title(prefix);
+            if norm_prefix.len() >= 6
+                && (steam_exact.contains(&norm_prefix) || steam_canonical.contains(&norm_prefix))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) const MIN_PLAYTIME_MINUTES: i64 = 10;
+
+fn passes_playtime_filter(item: &GameItem) -> bool {
+    match item.source {
+        GameSource::Steam => item.playtime_minutes > MIN_PLAYTIME_MINUTES,
+        GameSource::Xbox => {
+            item.playtime_minutes == 0 || item.playtime_minutes > MIN_PLAYTIME_MINUTES
+        }
+        GameSource::Manual => true,
+    }
+}
+
+fn deduplicate_games(
+    items: Vec<GameItem>,
+    steam_exact: &HashSet<String>,
+    steam_canonical: &HashSet<String>,
+) -> Vec<GameItem> {
+    let filtered: Vec<GameItem> = items
+        .into_iter()
+        .filter(passes_playtime_filter)
+        .filter(|item| {
+            item.source != GameSource::Xbox
+                || !matches_steam_library(item, steam_exact, steam_canonical)
+        })
+        .collect();
+
+    let mut best_xbox: HashMap<String, usize> = HashMap::new();
+    for (idx, item) in filtered.iter().enumerate() {
+        if item.source != GameSource::Xbox {
+            continue;
+        }
+        let key = normalize_game_title(&item.title);
+        if key.is_empty() {
+            continue;
+        }
+        match best_xbox.get(&key).copied() {
+            Some(prev_idx) => {
+                if xbox_richness(item) > xbox_richness(&filtered[prev_idx]) {
+                    best_xbox.insert(key, idx);
+                }
+            }
+            None => {
+                best_xbox.insert(key, idx);
+            }
+        }
+    }
+
+    filtered
+        .into_iter()
+        .enumerate()
+        .filter(|(idx, item)| {
+            if item.source != GameSource::Xbox {
+                return true;
+            }
+            let key = normalize_game_title(&item.title);
+            key.is_empty() || best_xbox.get(&key).copied() == Some(*idx)
+        })
+        .map(|(_, item)| item)
+        .collect()
+}
+
+async fn load_steam_title_sets(conn: &Connection) -> Result<(HashSet<String>, HashSet<String>)> {
+    let mut rows = conn
+        .query(
+            "SELECT title FROM games WHERE source = 'steam' AND playtime_minutes > ?1",
+            [MIN_PLAYTIME_MINUTES],
+        )
+        .await?;
+    let mut exact = HashSet::new();
+    let mut canonical = HashSet::new();
+    while let Some(row) = rows.next().await? {
+        let title: String = row.get(0)?;
+        let norm = normalize_game_title(&title);
+        if !norm.is_empty() {
+            exact.insert(norm);
+        }
+        let canon = canonical_game_key(&title);
+        if !canon.is_empty() {
+            canonical.insert(canon);
+        }
+    }
+    Ok((exact, canonical))
+}
+
+pub(crate) async fn upgrade_insecure_game_covers(conn: &Connection) -> Result<usize> {
+    let mut rows = conn
+        .query(
+            "SELECT id, cover_url FROM games WHERE cover_url LIKE 'http://%'",
+            (),
+        )
+        .await?;
+    let mut updates = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let id: String = row.get(0)?;
+        let raw: String = row.get(1)?;
+        if let Some(upgraded) = normalize_cover_url(&raw) {
+            if upgraded != raw {
+                updates.push((id, upgraded));
+            }
+        }
+    }
+    if updates.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let count = updates.len();
+    for (id, cover_url) in updates {
+        tx.execute(
+            "UPDATE games SET cover_url = ? WHERE id = ?",
+            params![cover_url.as_str(), id.as_str()],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(count)
+}
 
 const COLUMNS: &str = "id, source, external_id, title, platform, status, cover_url, external_url,
     playtime_minutes, playtime_recent_minutes, achievements_unlocked, achievements_total,
@@ -237,6 +499,13 @@ async fn find_one(conn: &Connection, clause: &str, param: &str) -> Result<Option
 impl Database {
     pub async fn list_games(&self, filter: GameFilter) -> Result<Vec<GameItem>> {
         let conn = self.conn.lock().await;
+        let (steam_exact, steam_canonical) = if filter.source != Some(GameSource::Steam)
+            && filter.source != Some(GameSource::Manual)
+        {
+            load_steam_title_sets(&conn).await?
+        } else {
+            (HashSet::new(), HashSet::new())
+        };
         let mut rows = conn
             .query(
                 &format!(
@@ -260,11 +529,12 @@ impl Database {
         while let Some(row) = rows.next().await? {
             items.push(GameItem::from_row(row)?);
         }
-        Ok(items)
+        Ok(deduplicate_games(items, &steam_exact, &steam_canonical))
     }
 
     pub async fn get_game_now(&self) -> Result<Option<GameItem>> {
         let conn = self.conn.lock().await;
+        let (steam_exact, steam_canonical) = load_steam_title_sets(&conn).await?;
         let mut rows = conn
             .query(
                 &format!(
@@ -274,13 +544,82 @@ impl Database {
                          playtime_recent_minutes DESC,
                          coalesce(last_played_at, '') DESC,
                          updated_at DESC,
-                         rowid DESC
-                     LIMIT 1"
+                         rowid DESC"
                 ),
                 (),
             )
             .await?;
-        rows.next().await?.map(GameItem::from_row).transpose()
+        let mut items = Vec::new();
+        while let Some(row) = rows.next().await? {
+            items.push(GameItem::from_row(row)?);
+        }
+        Ok(deduplicate_games(items, &steam_exact, &steam_canonical)
+            .into_iter()
+            .next())
+    }
+
+    pub async fn set_game_cover(&self, id: &str, cover_url: &str) -> Result<()> {
+        let Some(clean) = normalize_cover_url(cover_url) else {
+            return Ok(());
+        };
+        self.conn
+            .lock()
+            .await
+            .execute(
+                "UPDATE games SET cover_url = ? WHERE id = ?",
+                params![clean.as_str(), id],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn find_game_presence_match(
+        &self,
+        source: GameSource,
+        external_id: Option<&str>,
+        title: &str,
+    ) -> Result<(Option<String>, bool)> {
+        let conn = self.conn.lock().await;
+        let mut rows = conn
+            .query(&format!("SELECT {COLUMNS} FROM games"), ())
+            .await?;
+        let mut all = Vec::new();
+        while let Some(row) = rows.next().await? {
+            all.push(GameItem::from_row(row)?);
+        }
+        let target_norm = normalize_game_title(title);
+        let target_canon = canonical_game_key(title);
+
+        let steam_match = all.iter().find(|g| {
+            g.source == GameSource::Steam
+                && ((source == GameSource::Steam
+                    && external_id.is_some()
+                    && g.external_id.as_deref() == external_id)
+                    || (!target_norm.is_empty() && normalize_game_title(&g.title) == target_norm)
+                    || (!target_canon.is_empty() && canonical_game_key(&g.title) == target_canon))
+        });
+        if let Some(steam) = steam_match {
+            return Ok((steam.cover_url.clone(), true));
+        }
+
+        let direct = external_id.and_then(|eid| {
+            all.iter()
+                .find(|g| g.source == source && g.external_id.as_deref() == Some(eid))
+                .and_then(|g| g.cover_url.clone())
+        });
+        if direct.is_some() {
+            return Ok((direct, false));
+        }
+
+        let by_title = all
+            .iter()
+            .filter(|g| g.cover_url.is_some())
+            .find(|g| {
+                (!target_norm.is_empty() && normalize_game_title(&g.title) == target_norm)
+                    || (!target_canon.is_empty() && canonical_game_key(&g.title) == target_canon)
+            })
+            .and_then(|g| g.cover_url.clone());
+        Ok((by_title, false))
     }
 
     pub async fn create_game(&self, input: CreateGameInput) -> Result<GameItem> {
@@ -446,10 +785,8 @@ impl Database {
                 "DELETE FROM games
                  WHERE source = 'steam'
                    AND status_manual = 0
-                   AND playtime_minutes = 0
-                   AND playtime_recent_minutes = 0
-                   AND last_played_at IS NULL",
-                (),
+                   AND playtime_minutes <= ?1",
+                [MIN_PLAYTIME_MINUTES],
             )
             .await?;
         }
@@ -468,6 +805,7 @@ impl Database {
                 Some(raw) => parse_time(raw).ok().map(timestamp),
                 None => None,
             };
+            let cover_url = entry.cover_url.as_deref().and_then(normalize_cover_url);
             let mut rows = tx
                 .query(
                     "INSERT INTO games (
@@ -480,7 +818,14 @@ impl Database {
                         title = excluded.title,
                         platform = coalesce(excluded.platform, games.platform),
                         status = CASE WHEN games.status_manual = 1 THEN games.status ELSE excluded.status END,
-                        cover_url = coalesce(excluded.cover_url, games.cover_url),
+                        cover_url = CASE
+                            WHEN games.cover_url IS NOT NULL
+                                AND games.cover_url LIKE 'https://%'
+                                AND excluded.cover_url LIKE '%/library_600x900.jpg'
+                                AND games.cover_url NOT LIKE '%/library_600x900.jpg'
+                            THEN games.cover_url
+                            ELSE coalesce(excluded.cover_url, games.cover_url)
+                        END,
                         external_url = coalesce(excluded.external_url, games.external_url),
                         playtime_minutes = CASE
                             WHEN excluded.playtime_minutes > 0 OR games.source = 'steam' THEN excluded.playtime_minutes
@@ -501,7 +846,7 @@ impl Database {
                         title,
                         entry.platform.as_deref(),
                         status.as_str(),
-                        entry.cover_url.as_deref(),
+                        cover_url.as_deref(),
                         entry.external_url.as_deref(),
                         entry.playtime_minutes.max(0),
                         entry.playtime_recent_minutes.max(0),
