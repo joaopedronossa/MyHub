@@ -1,7 +1,10 @@
 use crate::error::{AppError, Result};
 use serde::{Deserialize, Serialize};
 
+pub const TURSO_AUTH_TOKEN: &str = "turso.auth_token";
 pub const GOOGLE_SECRET: &str = "google.client_secret";
+pub const STEAM_API_KEY: &str = "steam.api_key";
+pub const XBOX_API_KEY: &str = "xbox.api_key";
 
 pub trait SecretStore: Send + Sync {
     fn get(&self, key: &str) -> Result<Option<String>>;

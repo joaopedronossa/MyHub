@@ -1,8 +1,11 @@
 import { parseQuickTask } from "@/features/quick-capture/parseQuickTask";
-import { endOfDay } from "./dates";
+import { version } from "../../package.json";
+import { endOfDay, localDateTime } from "./dates";
 import type {
+  BackupCounts, BackupExportResult, BackupImportMode, BackupImportSummary, TursoStatus,
   CalendarEvent, CreateCalendarEventInput, UpdateCalendarEventInput, NotificationConfig,
   AdvanceMediaInput, CreateMediaInput, MediaFilter, MediaItem, UpdateMediaInput,
+  CreateGameInput, GameFilter, GameItem, UpdateGameInput,
   CreateNoteInput, CreateTaskInput, FocusSession, Note, NoteFilter, PromoteNoteInput,
   QuickCaptureInput, QuickCaptureResult, SearchResult, SweepTasksInput, Task, TaskFilter,
   UpdateNoteInput, UpdateTaskInput,
@@ -357,4 +360,151 @@ export const searchBooks = () => [];
 export const searchSeries = () => [];
 export function syncLetterboxd(): never {
   throw new Error("Abra o aplicativo para sincronizar com o Letterboxd.");
+}
+
+const games = new Map<string, GameItem>();
+
+export function listGames({ status, source }: GameFilter = {}) {
+  return newest(games)
+    .filter((item) => (!status || item.status === status) && (!source || item.source === source))
+    .sort((a, b) => statusOrder[a.status] - statusOrder[b.status]
+      || b.playtimeRecentMinutes - a.playtimeRecentMinutes
+      || (b.lastPlayedAt ?? "").localeCompare(a.lastPlayedAt ?? "")
+      || b.playtimeMinutes - a.playtimeMinutes
+      || b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function getGameNow() {
+  return listGames()[0] ?? null;
+}
+
+function saveGame(item: GameItem) {
+  if (!Number.isSafeInteger(item.playtimeMinutes) || item.playtimeMinutes < 0
+    || (item.rating != null && (!Number.isFinite(item.rating) || item.rating < 0 || item.rating > 5))) {
+    throw new Error("Revise os valores do jogo.");
+  }
+  const value: GameItem = {
+    ...item,
+    title: required(item.title),
+    platform: item.platform?.trim() || null,
+    coverUrl: item.coverUrl?.trim() || null,
+    externalUrl: item.externalUrl?.trim() || null,
+    lastPlayedAt: item.lastPlayedAt == null ? null : new Date(item.lastPlayedAt).toISOString(),
+    updatedAt: now(),
+  };
+  games.delete(item.id);
+  games.set(item.id, value);
+  return value;
+}
+
+export function createGame(input: CreateGameInput) {
+  return saveGame({
+    id: crypto.randomUUID(),
+    source: "manual",
+    externalId: null,
+    status: "queue",
+    platform: null,
+    coverUrl: null,
+    externalUrl: null,
+    playtimeMinutes: 0,
+    playtimeRecentMinutes: 0,
+    achievementsUnlocked: null,
+    achievementsTotal: null,
+    gamerscoreCurrent: null,
+    gamerscoreTotal: null,
+    rating: null,
+    lastPlayedAt: null,
+    updatedAt: now(),
+    ...input,
+  });
+}
+
+export function updateGame(id: string, input: UpdateGameInput) {
+  return saveGame({ ...get(games, id), ...input });
+}
+
+export function deleteGame(id: string) {
+  if (!games.delete(id)) throw new Error("Jogo não encontrado.");
+  return null;
+}
+
+export const steamStatus = () => ({
+  connected: false, steamId: null, personaName: null, avatarUrl: null, profileUrl: null, lastSyncedAt: null,
+});
+
+export const xboxStatus = () => ({
+  connected: false, xuid: null, gamertag: null, gamerscore: null, avatarUrl: null, lastSyncedAt: null,
+});
+
+export const tursoStatus = (): TursoStatus => ({
+  configured: false, connected: false, mode: "local", url: null, lastSyncedAt: null,
+});
+
+const collections = ["tasks", "calendarEvents", "mediaItems", "games", "spotifyTracks", "notes", "focusSessions"] as const;
+type BackupData = Record<typeof collections[number], unknown[]> & { settings: Record<string, unknown> };
+
+function counts(data: BackupData): BackupCounts {
+  return {
+    tasks: data.tasks.length, calendarEvents: data.calendarEvents.length,
+    mediaItems: data.mediaItems.length, games: data.games.length, spotifyTracks: data.spotifyTracks.length,
+    notes: data.notes.length, focusSessions: data.focusSessions.length, settings: Object.keys(data.settings).length,
+  };
+}
+
+function portable(key: string, value: unknown): boolean {
+  const name = key.trim().toLowerCase();
+  if (!name || (name.startsWith("integrations.") && name !== "integrations.letterboxd.username")) return false;
+  if (/token|secret|password|senha|apikey|tursokey|credential|authorization|privatekey|cursor|integrationsturso/
+    .test(name.replace(/[^a-z0-9]/g, ""))) return false;
+  return value === null || typeof value !== "object" || Object.entries(value).every(([k, v]) => portable(k, v));
+}
+
+function checkSize(json: string) {
+  if (new TextEncoder().encode(json).length > 25 * 1024 * 1024) {
+    throw new Error("O backup excede o limite de 25 MiB.");
+  }
+}
+
+export function exportBackupJson(settings: ReadonlyMap<string, unknown>): BackupExportResult {
+  const exportedAt = now();
+  const data = {
+    formatVersion: 1, schemaVersion: 3, appVersion: version, exportedAt,
+    tasks: [...tasks.values()], calendarEvents: [...calendar.values()], mediaItems: [...media.values()],
+    games: [...games.values()].map((item) => ({ ...item, statusManual: true })),
+    spotifyTracks: [], focusSessions: [...sessions.values()],
+    notes: [...notes.values()].map(({ tags, ...note }) => ({ ...note, tagsJson: JSON.stringify(tags) })),
+    settings: {
+      ...Object.fromEntries([...settings].filter(([key, value]) => portable(key, value))),
+      "notifications.config": getNotificationSettings(),
+    },
+  };
+  const json = JSON.stringify(data, null, 2);
+  checkSize(json);
+  const suggestedFilename = `myhub-backup-${localDateTime(exportedAt).slice(0, 10)}.json`;
+  return { json, counts: counts(data), suggestedFilename, exportedAt };
+}
+
+// A prévia apenas confere o arquivo e resume seu conteúdo. A gravação transacional é do Rust.
+export function importBackupJson(json: string, mode: BackupImportMode): BackupImportSummary {
+  checkSize(json);
+  const invalid = new Error("Confira se o arquivo é um backup JSON completo do MyHub.");
+  try {
+    const data = JSON.parse(json);
+    if (data?.formatVersion !== 1 || data.schemaVersion !== 3 || typeof data.appVersion !== "string"
+      || typeof data.exportedAt !== "string" || !Number.isFinite(Date.parse(data.exportedAt))
+      || !data.settings || typeof data.settings !== "object" || Array.isArray(data.settings)
+      || !Object.entries(data.settings).every(([key, value]) => portable(key, value))) throw invalid;
+    for (const key of collections) {
+      const rows: unknown = data[key];
+      const id = key === "spotifyTracks" ? "playedAt" : "id";
+      if (!Array.isArray(rows) || !rows.every((row) => typeof row?.[id] === "string" && row[id])) throw invalid;
+    }
+    for (const note of data.notes) {
+      const tags = JSON.parse(note.tagsJson);
+      if (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string")) throw invalid;
+    }
+    return { mode, counts: counts(data), importedAt: now() };
+  } catch {
+    throw invalid;
+  }
 }

@@ -1,9 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { healthCheck } from "@/lib/tauri";
+import { queryKeys } from "./queryKeys";
 
 export function useHealth() {
   const query = useQuery({
-    queryKey: ["health"],
+    queryKey: queryKeys.health,
+    networkMode: "always",
     queryFn: healthCheck,
     staleTime: 30_000,
   });
@@ -11,6 +13,7 @@ export function useHealth() {
   const connected = !query.isError && !preview && query.data?.ok;
   const status = query.isPending ? "Verificando banco local…"
     : preview ? "Modo prévia"
+    : connected && query.data?.mode === "replica" ? "Conectado localmente · Turso"
     : connected ? "Conectado localmente"
     : "Banco local indisponível";
 

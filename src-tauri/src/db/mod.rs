@@ -9,14 +9,17 @@ use tokio::sync::Mutex;
 
 use crate::error::{AppError, Result};
 
+pub mod backup;
 pub mod calendar;
 pub mod focus;
+pub mod games;
 pub mod media;
 pub mod notes;
 pub mod notifications;
 pub mod quick_capture;
 pub mod spotify;
 pub mod tasks;
+pub mod turso;
 
 #[cfg(test)]
 mod tests;
@@ -24,20 +27,45 @@ mod tests;
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("migrations.sql")),
     (2, include_str!("migrations_v2.sql")),
+    (3, include_str!("migrations_v3.sql")),
 ];
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum DatabaseMode {
     Local,
+    Replica,
+}
+
+struct DbHandle {
+    conn: Connection,
+    _db: libsql::Database,
+    replica: Option<std::sync::Arc<turso::Replica>>,
+}
+
+impl DbHandle {
+    fn mode(&self) -> DatabaseMode {
+        if self.replica.is_some() {
+            DatabaseMode::Replica
+        } else {
+            DatabaseMode::Local
+        }
+    }
+}
+
+impl std::ops::Deref for DbHandle {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.conn
+    }
 }
 
 pub struct Database {
     // A transação pertence à conexão SQLite. Mantenha o lock até o fim da
     // operação, inclusive em leituras, para não observar dados sem commit.
-    conn: Mutex<Connection>,
+    conn: Mutex<DbHandle>,
     path: PathBuf,
-    mode: DatabaseMode,
+    turso_sync_lock: Mutex<()>,
 }
 
 #[derive(Serialize)]
@@ -108,29 +136,38 @@ async fn migrate(conn: &Connection) -> Result<()> {
 
 impl Database {
     pub async fn open_local(path: PathBuf) -> Result<Self> {
+        Ok(Self {
+            conn: Mutex::new(Self::local_handle(&path).await?),
+            path,
+            turso_sync_lock: Mutex::new(()),
+        })
+    }
+
+    async fn local_handle(path: &std::path::Path) -> Result<DbHandle> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let db = Builder::new_local(&path).build().await?;
+        let db = Builder::new_local(path).build().await?;
         let conn = db.connect()?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
             .await?;
         migrate(&conn).await?;
-        Ok(Self {
-            conn: Mutex::new(conn),
-            path,
-            mode: DatabaseMode::Local,
+        Ok(DbHandle {
+            conn,
+            _db: db,
+            replica: None,
         })
     }
 
     pub async fn health_info(&self) -> Result<HealthInfo> {
+        let handle = self.conn.lock().await;
         Ok(HealthInfo {
             ok: true,
             app_version: env!("CARGO_PKG_VERSION"),
-            schema_version: schema_version(&*self.conn.lock().await).await?,
+            schema_version: schema_version(&handle).await?,
             db_path: self.path.clone(),
-            mode: self.mode,
+            mode: handle.mode(),
         })
     }
 
@@ -154,7 +191,11 @@ impl Database {
     }
 
     pub async fn set_setting(&self, key: &str, value: &Value) -> Result<()> {
-        if key.trim().is_empty() || sensitive_key(key) || contains_credentials(value) {
+        if key.trim().is_empty()
+            || key.starts_with("integrations.turso.")
+            || sensitive_key(key)
+            || contains_credentials(value)
+        {
             return Err(AppError::InvalidSetting);
         }
         let updated_at = timestamp(Utc::now());
@@ -268,6 +309,8 @@ fn sensitive_key(key: &str) -> bool {
         "credential",
         "authorization",
         "privatekey",
+        "cursor",
+        "integrationsturso",
     ]
     .iter()
     .any(|word| normalized.contains(word))

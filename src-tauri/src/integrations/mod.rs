@@ -4,7 +4,9 @@ pub mod oauth;
 pub mod open_library;
 pub mod secrets;
 pub mod spotify;
+pub mod steam;
 pub mod tvmaze;
+pub mod xbox;
 
 use crate::error::{AppError, Result};
 use open_library::BookSearchHit;
@@ -21,6 +23,8 @@ pub struct IntegrationsState {
     http: Client,
     pub google: Mutex<()>,
     pub spotify: Mutex<()>,
+    pub steam: Mutex<()>,
+    pub xbox: Mutex<()>,
     pub flow: oauth::Flow,
 }
 
@@ -31,6 +35,8 @@ impl IntegrationsState {
             secrets: Box::new(secrets::KeyringStore),
             google: Mutex::default(),
             spotify: Mutex::default(),
+            steam: Mutex::default(),
+            xbox: Mutex::default(),
             flow: Default::default(),
         }
     }

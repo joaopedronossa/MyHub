@@ -1,8 +1,13 @@
 use crate::{
-    commands::{changed, notifications::notify, Entity},
+    commands::{changed, notifications::notify, turso, Entity},
     db::{timestamp, Database},
     error::Result,
-    integrations::{google_calendar::GOOGLE, spotify::SPOTIFY, IntegrationsState},
+    integrations::{
+        google_calendar::GOOGLE,
+        secrets::{STEAM_API_KEY, XBOX_API_KEY},
+        spotify::SPOTIFY,
+        IntegrationsState,
+    },
 };
 use chrono::Utc;
 use tauri::{AppHandle, Manager};
@@ -53,6 +58,30 @@ async fn spotify(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
+async fn steam(app: &AppHandle) -> Result<()> {
+    let state = app.state::<IntegrationsState>();
+    let _guard = state.steam.lock().await;
+    if state.secrets.get(STEAM_API_KEY)?.is_some() {
+        let summary = state.sync_steam(&app.state::<Database>()).await?;
+        if summary.fetched_count > 0 {
+            changed(app, Entity::Games)
+        }
+    }
+    Ok(())
+}
+
+async fn xbox(app: &AppHandle) -> Result<()> {
+    let state = app.state::<IntegrationsState>();
+    let _guard = state.xbox.lock().await;
+    if state.secrets.get(XBOX_API_KEY)?.is_some() {
+        let summary = state.sync_xbox(&app.state::<Database>()).await?;
+        if summary.fetched_count > 0 {
+            changed(app, Entity::Games)
+        }
+    }
+    Ok(())
+}
+
 pub fn start(app: &AppHandle) {
     let handle = app.clone();
     // O setup é síncrono. O runtime do Tauri fornece o contexto Tokio.
@@ -72,12 +101,29 @@ pub fn start(app: &AppHandle) {
         timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             timer.tick().await;
-            let (calendar, music) = tokio::join!(google(&handle), spotify(&handle));
+            let (calendar, music, steam_res, xbox_res, replica) = tokio::join!(
+                google(&handle),
+                spotify(&handle),
+                steam(&handle),
+                xbox(&handle),
+                turso::scheduled_sync(&handle)
+            );
+            if replica.is_err() {
+                tracing::warn!(
+                    "Não foi possível sincronizar o Turso. Os dados locais continuam disponíveis."
+                );
+            }
             if calendar.is_err() {
                 tracing::warn!("Não foi possível sincronizar a agenda.")
             }
             if music.is_err() {
                 tracing::warn!("Não foi possível atualizar as faixas recentes.")
+            }
+            if steam_res.is_err() {
+                tracing::warn!("Não foi possível sincronizar os jogos da Steam.")
+            }
+            if xbox_res.is_err() {
+                tracing::warn!("Não foi possível sincronizar os jogos do Xbox.")
             }
         }
     });

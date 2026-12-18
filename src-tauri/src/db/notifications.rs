@@ -25,7 +25,7 @@ impl Default for NotificationConfig {
 }
 
 impl NotificationConfig {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         if !(5..=120).contains(&self.event_lead_min) {
             return Err(AppError::Validation(
                 "Escolha uma antecedência de 5 a 120 minutos.".into(),

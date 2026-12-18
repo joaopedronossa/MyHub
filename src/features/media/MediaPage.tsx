@@ -4,10 +4,12 @@ import { useMedia } from "@/lib/queryKeys";
 import type { MediaItem, MediaKind, MediaStatus } from "@/lib/tauri";
 import { useUIStore } from "@/stores/uiStore";
 import { CatalogSearch } from "./CatalogSearch";
+import { GamesSection } from "./GamesSection";
 import { LetterboxdSync } from "./LetterboxdSync";
 import { MediaCard } from "./MediaCard";
 import { MediaDrawer } from "./MediaDrawer";
 import { MediaPicker } from "./MediaPicker";
+import { MusicSection } from "./MusicSection";
 import { statuses, statusLabels } from "./labels";
 
 const filters = {
@@ -58,11 +60,10 @@ function LibrarySection({ kind }: { kind: MediaKind }) {
 function BooksSection() { return <LibrarySection kind="book" />; }
 function SeriesSection() { return <LibrarySection kind="series" />; }
 function MoviesSection() { return <LibrarySection kind="movie" />; }
-function MusicSection() {
-  return <p className="panel">A reprodução atual e o histórico recente do Spotify chegam na Fase 4.</p>;
-}
 
-const sections = { book: BooksSection, series: SeriesSection, movie: MoviesSection, music: MusicSection };
+const sections = {
+  book: BooksSection, series: SeriesSection, movie: MoviesSection, game: GamesSection, music: MusicSection,
+};
 
 export function MediaPage() {
   const media = useUIStore((state) => state.media);

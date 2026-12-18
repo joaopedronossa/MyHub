@@ -111,6 +111,8 @@ async fn refresh_and_disconnect_keep_private_values_out_of_settings() -> Result<
         secrets: Box::<MemorySecretStore>::default(),
         google: Mutex::default(),
         spotify: Mutex::default(),
+        steam: Mutex::default(),
+        xbox: Mutex::default(),
         flow: Flow::default(),
     };
     state.secrets.set(GOOGLE_SECRET, "private-secret")?;

@@ -21,11 +21,11 @@ export function DailySweepModal() {
   const all = tasks.length === selected.length;
   const confirm = removal.length > 0 && removal.length === selected.length && selected.every((task) => removal.includes(task.id));
   useEffect(() => {
-    if (overdue.isSuccess && !overdue.isFetching && !tasks.length && !sweep.isPending) {
-      const timer = window.setTimeout(() => setOpen(false), sweep.isSuccess ? 850 : 0);
+    if (overdue.isSuccess && !overdue.isFetching && !tasks.length && sweep.isSuccess) {
+      const timer = window.setTimeout(() => setOpen(false), 850);
       return () => window.clearTimeout(timer);
     }
-  }, [overdue.isSuccess, overdue.isFetching, tasks.length, sweep.isPending, sweep.isSuccess, setOpen]);
+  }, [overdue.isSuccess, overdue.isFetching, tasks.length, sweep.isSuccess, setOpen]);
 
   function apply(action: SweepAction) {
     if (action === "delete" && !confirm) {
@@ -41,10 +41,11 @@ export function DailySweepModal() {
 
   return (
     <Modal title="Varredura do dia" onClose={() => setOpen(false)}>
-      <p>Escolha o que faz sentido agora. Você pode deixar o restante para depois.</p>
+      {tasks.length > 0 && <p>Escolha o que faz sentido agora. Você pode deixar o restante para depois.</p>}
       {overdue.isPending ? <p>Carregando tarefas…</p>
         : overdue.isError ? <p role="alert">Não foi possível carregar as tarefas.</p>
-        : tasks.length > 0 && (
+        : !tasks.length ? !sweep.isSuccess && <p>Nenhuma tarefa atrasada por aqui.</p>
+        : (
           <fieldset className="mt-4" disabled={sweep.isPending}>
             <label className="flex items-center gap-3 font-semibold">
               <input type="checkbox" checked={all} onChange={() => {

@@ -32,8 +32,11 @@ pub async fn set_setting(
     key: String,
     value: Value,
 ) -> Result<()> {
-    if key.starts_with("integrations.google.")
+    if key.starts_with("integrations.turso.")
+        || key.starts_with("integrations.google.")
         || key.starts_with("integrations.spotify.")
+        || key.starts_with("integrations.steam.")
+        || key.starts_with("integrations.xbox.")
         || key == CONFIG
     {
         return Err(crate::error::AppError::InvalidSetting);

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Choices } from "@/components/Choices";
 import { LetterboxdSync } from "@/features/media/LetterboxdSync";
@@ -5,6 +6,12 @@ import { queryKeys } from "@/lib/queryKeys";
 import { useHealth } from "@/lib/health";
 import { listSettings, setSetting } from "@/lib/tauri";
 import { presets, type Preset } from "@/stores/focusStore";
+import { BackupSettings } from "./BackupSettings";
+import { SteamSettings, XboxSettings } from "./GamingSettings";
+import { GoogleCalendarSettings } from "./GoogleCalendarSettings";
+import { NotificationSettings } from "./NotificationSettings";
+import { SpotifySettings } from "./SpotifySettings";
+import { TursoSettings } from "./TursoSettings";
 
 const settingsKey = queryKeys.settings;
 
@@ -46,28 +53,37 @@ function FocusPreferences({ preview }: { preview: boolean }) {
 export function SettingsPage() {
   const health = useHealth();
   const info = health.data;
+  const [authorizing, setAuthorizing] = useState(false);
 
   return (
     <>
       <h1 className="page-heading">Ajustes</h1>
       <div className="grid gap-5 md:grid-cols-2">
+        <GoogleCalendarSettings authorizing={authorizing} setAuthorizing={setAuthorizing} />
+        <SpotifySettings authorizing={authorizing} setAuthorizing={setAuthorizing} />
+        <SteamSettings />
+        <XboxSettings />
+        <NotificationSettings />
+        <section className="panel">
+          <h2 className="panel-heading mb-5">Filmes</h2>
+          <LetterboxdSync />
+        </section>
+        <TursoSettings />
+        <BackupSettings preview={health.preview} />
+        <FocusPreferences preview={health.preview} />
         <section className="panel">
           <h2 className="panel-heading">Banco local e integridade</h2>
           <p className={health.connected ? "my-5 text-ok" : "my-5"}>{health.status}</p>
           {info && (
             <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-3">
+              <dt className="text-secondary">Modo ativo</dt>
+              <dd>{health.preview ? "Prévia" : info.mode === "replica" ? "Réplica Turso" : "Local"}</dd>
               <dt className="text-secondary">Versão do app</dt><dd><code>{info.appVersion}</code></dd>
               <dt className="text-secondary">Versão do esquema</dt><dd><code>{health.preview ? "—" : info.schemaVersion}</code></dd>
               <dt className="text-secondary">Arquivo local</dt>
               <dd className="wrap-anywhere"><code>{info.dbPath || "Sem arquivo na prévia"}</code></dd>
             </dl>
           )}
-        </section>
-        <FocusPreferences preview={health.preview} />
-        <section className="panel md:col-span-2">
-          <h2 className="panel-heading mb-5">Integrações</h2>
-          <div className="max-w-2xl"><LetterboxdSync /></div>
-          <p className="mt-5 border-t border-subtle pt-4">Google Calendar, Spotify e Turso Sync estarão disponíveis nas próximas fases.</p>
         </section>
       </div>
     </>

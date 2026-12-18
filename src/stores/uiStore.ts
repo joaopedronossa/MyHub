@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 export type Page = "inicio" | "tarefas" | "agenda" | "midia" | "brain-dump" | "ajustes";
-export type MediaKind = "book" | "series" | "movie" | "music";
+export type MediaKind = "book" | "series" | "movie" | "game" | "music";
 
 interface UIState {
   page: Page;

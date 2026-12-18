@@ -2,12 +2,14 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { version } from "../../package.json";
 import * as preview from "./preview";
 
+export type DatabaseMode = "local" | "replica";
+
 export interface HealthInfo {
   ok: boolean;
   appVersion: string;
   schemaVersion: number;
   dbPath: string;
-  mode: "local" | "preview";
+  mode: DatabaseMode | "preview";
 }
 
 export interface SearchResult {
@@ -27,6 +29,62 @@ export function isTauriRuntime(): boolean {
 export async function healthCheck(): Promise<HealthInfo> {
   if (isTauriRuntime()) return invoke<HealthInfo>("health_check");
   return { ok: false, mode: "preview", appVersion: version, dbPath: "", schemaVersion: 0 };
+}
+
+export type TursoStatus = {
+  configured: boolean;
+  connected: boolean;
+  mode: DatabaseMode;
+  url: string | null;
+  lastSyncedAt: string | null;
+};
+export type TursoSyncSummary = { syncedAt: string; mode: DatabaseMode };
+
+export async function tursoStatus(): Promise<TursoStatus> {
+  return isTauriRuntime() ? invoke("turso_status", {}) : preview.tursoStatus();
+}
+
+export async function tursoConnect(url: string, authToken: string): Promise<TursoStatus> {
+  if (isTauriRuntime()) return invoke("turso_connect", { url, authToken });
+  return preview.desktopOnly();
+}
+
+export async function tursoSync(): Promise<TursoSyncSummary> {
+  if (isTauriRuntime()) return invoke("turso_sync", {});
+  return preview.desktopOnly();
+}
+
+export async function tursoDisconnect(): Promise<null> {
+  return isTauriRuntime() ? invoke("turso_disconnect", {}) : null;
+}
+
+export type BackupImportMode = "merge" | "replace";
+export type BackupCounts = {
+  tasks: number;
+  calendarEvents: number;
+  mediaItems: number;
+  games: number;
+  spotifyTracks: number;
+  notes: number;
+  focusSessions: number;
+  settings: number;
+};
+export type BackupExportResult = {
+  json: string;
+  suggestedFilename: string;
+  counts: BackupCounts;
+  exportedAt: string;
+};
+export type BackupImportSummary = { mode: BackupImportMode; counts: BackupCounts; importedAt: string };
+
+export async function exportBackupJson(): Promise<BackupExportResult> {
+  if (isTauriRuntime()) return invoke("export_backup_json", {});
+  return preview.exportBackupJson(previewSettings);
+}
+
+export async function importBackupJson(json: string, mode: BackupImportMode): Promise<BackupImportSummary> {
+  if (isTauriRuntime()) return invoke("import_backup_json", { json, mode });
+  return preview.importBackupJson(json, mode);
 }
 
 export async function getSetting<T>(key: string): Promise<T | null> {
@@ -451,4 +509,141 @@ export async function updateNotificationSettings(config: NotificationConfig): Pr
 export async function sendTestNotification(): Promise<null> {
   if (isTauriRuntime()) return invoke("send_test_notification", {});
   return preview.desktopOnly();
+}
+
+export type GameSource = "manual" | "steam" | "xbox";
+export type GameFilter = { status?: MediaStatus; source?: GameSource };
+
+export type GameItem = {
+  id: string;
+  source: GameSource;
+  externalId: string | null;
+  title: string;
+  platform: string | null;
+  status: MediaStatus;
+  coverUrl: string | null;
+  externalUrl: string | null;
+  playtimeMinutes: number;
+  playtimeRecentMinutes: number;
+  achievementsUnlocked: number | null;
+  achievementsTotal: number | null;
+  gamerscoreCurrent: number | null;
+  gamerscoreTotal: number | null;
+  rating: number | null;
+  lastPlayedAt: string | null;
+  updatedAt: string;
+};
+
+export type CreateGameInput = {
+  title: string;
+  platform?: string | null;
+  status?: MediaStatus;
+  coverUrl?: string | null;
+  externalUrl?: string | null;
+  playtimeMinutes?: number;
+  rating?: number | null;
+  lastPlayedAt?: string | null;
+};
+export type UpdateGameInput = Partial<CreateGameInput>;
+
+export type GameSyncSummary = {
+  source: GameSource;
+  fetchedCount: number;
+  insertedCount: number;
+  updatedCount: number;
+  syncedAt: string;
+};
+
+export type GameNowPlaying = {
+  source: GameSource;
+  externalId: string | null;
+  title: string;
+  platform: string | null;
+  detail: string | null;
+  coverUrl: string | null;
+};
+
+export type SteamStatus = {
+  connected: boolean;
+  steamId: string | null;
+  personaName: string | null;
+  avatarUrl: string | null;
+  profileUrl: string | null;
+  lastSyncedAt: string | null;
+};
+
+export type XboxStatus = {
+  connected: boolean;
+  xuid: string | null;
+  gamertag: string | null;
+  gamerscore: number | null;
+  avatarUrl: string | null;
+  lastSyncedAt: string | null;
+};
+
+export async function listGames(filter?: GameFilter): Promise<GameItem[]> {
+  if (isTauriRuntime()) return invoke("list_games", { filter });
+  return preview.listGames(filter);
+}
+
+export async function getGameNow(): Promise<GameItem | null> {
+  if (isTauriRuntime()) return invoke("get_game_now", {});
+  return preview.getGameNow();
+}
+
+export async function createGame(input: CreateGameInput): Promise<GameItem> {
+  if (isTauriRuntime()) return invoke("create_game", { input });
+  return preview.createGame(input);
+}
+
+export async function updateGame(id: string, input: UpdateGameInput): Promise<GameItem> {
+  if (isTauriRuntime()) return invoke("update_game", { id, input });
+  return preview.updateGame(id, input);
+}
+
+export async function deleteGame(id: string): Promise<null> {
+  if (isTauriRuntime()) return invoke("delete_game", { id });
+  return preview.deleteGame(id);
+}
+
+export async function gamesNowPlaying(): Promise<GameNowPlaying[]> {
+  return isTauriRuntime() ? invoke("games_now_playing", {}) : [];
+}
+
+export async function steamStatus(): Promise<SteamStatus> {
+  if (isTauriRuntime()) return invoke("steam_status", {});
+  return preview.steamStatus();
+}
+
+export async function steamConnect(apiKey: string, steamIdOrVanity: string): Promise<SteamStatus> {
+  if (isTauriRuntime()) return invoke("steam_connect", { apiKey, steamIdOrVanity });
+  return preview.desktopOnly();
+}
+
+export async function steamSync(): Promise<GameSyncSummary> {
+  if (isTauriRuntime()) return invoke("steam_sync", {});
+  return preview.desktopOnly();
+}
+
+export async function steamDisconnect(): Promise<null> {
+  return isTauriRuntime() ? invoke("steam_disconnect", {}) : null;
+}
+
+export async function xboxStatus(): Promise<XboxStatus> {
+  if (isTauriRuntime()) return invoke("xbox_status", {});
+  return preview.xboxStatus();
+}
+
+export async function xboxConnect(apiKey: string): Promise<XboxStatus> {
+  if (isTauriRuntime()) return invoke("xbox_connect", { apiKey });
+  return preview.desktopOnly();
+}
+
+export async function xboxSync(): Promise<GameSyncSummary> {
+  if (isTauriRuntime()) return invoke("xbox_sync", {});
+  return preview.desktopOnly();
+}
+
+export async function xboxDisconnect(): Promise<null> {
+  return isTauriRuntime() ? invoke("xbox_disconnect", {}) : null;
 }

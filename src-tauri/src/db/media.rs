@@ -15,10 +15,10 @@ macro_rules! media_enum {
             $(#[serde(rename = $value)] $variant),+
         }
         impl $name {
-            fn as_str(self) -> &'static str {
+            pub(crate) fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $value),+ }
             }
-            fn from_db(s: &str) -> Result<Self> {
+            pub(crate) fn from_db(s: &str) -> Result<Self> {
                 match s { $($value => Ok(Self::$variant),)+ _ => Err(AppError::Schema) }
             }
         }

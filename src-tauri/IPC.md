@@ -1,4 +1,4 @@
-# MyHub · Contratos IPC até a Fase 4, parte 1
+# MyHub · Contratos IPC até a Fase 5, parte 1
 
 Cada linha representa uma chamada `invoke(comando, argumentos)`. As assinaturas abaixo usam a notação do TypeScript para descrever o JSON. Campos com `?` podem ser omitidos. Os identificadores são strings e os minutos são inteiros não negativos. Datas de entrada usam ISO 8601 com fuso, por exemplo `2026-12-17T18:30:00-03:00`. As saídas usam UTC com milissegundos e sufixo `Z`.
 
@@ -354,7 +354,113 @@ Enquanto o aplicativo estiver aberto, inclusive na bandeja, a verificação roda
 
 ## Eventos Tauri
 
-- `myhub://data-changed` envia `{ entity: "tasks" | "notes" | "calendar" | "focus" | "media" | "spotify" }` após a gravação. Uma operação pode invalidar mais de uma entidade, com um evento por entidade. A exclusão de uma tarefa também invalida notas e sessões por causa dos vínculos.
-- Criar, editar ou excluir eventos, conectar, sincronizar ou desconectar a agenda emite `calendar`. Conectar, desconectar ou sincronizar recentes do Spotify emite `spotify`. O agendador emite a entidade correspondente ao aplicar eventos ou exclusões da agenda ou alterações nas faixas. As preferências de notificação usam o retorno do próprio comando.
+- `myhub://data-changed` envia `{ entity: "tasks" | "notes" | "calendar" | "focus" | "media" | "games" | "spotify" }` após a gravação. Uma operação pode invalidar mais de uma entidade, com um evento por entidade. A exclusão de uma tarefa também invalida notas e sessões por causa dos vínculos.
+- Criar, editar ou excluir eventos, conectar, sincronizar ou desconectar a agenda emite `calendar`. Conectar, desconectar ou sincronizar recentes do Spotify emite `spotify`. Operações em jogos ou contas Steam/Xbox emitem `games`. O agendador emite a entidade correspondente ao aplicar eventos ou exclusões da agenda, alterações nas faixas ou sincronização de jogos. As preferências de notificação usam o retorno do próprio comando.
+
+## Jogos (Steam, Xbox e registro manual)
+
+O banco local usa o esquema 3 com a tabela `games`. As chaves da Steam Web API (`steam.api_key`) e do OpenXBL (`xbox.api_key`) ficam exclusivamente no Gerenciador de Credenciais do Windows (`keyring`).
+
+| Comando | Argumentos | Retorno |
+| --- | --- | --- |
+| `list_games` | `{ filter?: GameFilter }` | `GameItem[]` |
+| `get_game_now` | `{}` | `GameItem \| null` |
+| `create_game` | `{ input: CreateGameInput }` | `GameItem` |
+| `update_game` | `{ id: string, input: UpdateGameInput }` | `GameItem` |
+| `delete_game` | `{ id: string }` | `null` |
+| `games_now_playing` | `{}` | `GameNowPlaying[]` |
+| `steam_status` | `{}` | `SteamStatus` |
+| `steam_connect` | `{ apiKey: string, steamIdOrVanity: string }` | `SteamStatus` |
+| `steam_sync` | `{}` | `GameSyncSummary` |
+| `steam_disconnect` | `{}` | `null` |
+| `xbox_status` | `{}` | `XboxStatus` |
+| `xbox_connect` | `{ apiKey: string }` | `XboxStatus` |
+| `xbox_sync` | `{}` | `GameSyncSummary` |
+| `xbox_disconnect` | `{}` | `null` |
+
+- `steam_connect` aceita SteamID64 (17 dígitos), URL completa do perfil ou nome personalizado (resolvido via `ResolveVanityURL`). `xbox_connect` usa chave pessoal da API OpenXBL v2 (`api.xbl.io/v2`).
+- Alterações manuais de `status` e `rating` em jogos sincronizados são preservadas nas próximas sincronizações. Desconectar Steam ou Xbox remove a chave do `keyring`, os metadados `integrations.steam.*`/`integrations.xbox.*` e apenas os jogos sincronizados daquela plataforma.
 - `create_media`, `update_media`, `advance_media_progress`, `delete_media` e `sync_letterboxd` emitem `{ entity: "media" }` após sucesso para atualizar a biblioteca e o resumo do painel.
 - `myhub://quick-capture-opened` envia `null` para a janela `quick-capture` após exibi-la e dar foco. O frontend pode focar o campo ao receber o evento e invocar `hide_quick_capture` após salvar ou ao receber Esc. O backend oculta a janela ao perder foco ou receber um pedido de fechamento.
+
+## Turso e réplica local
+
+| Comando | Argumentos | Retorno |
+| --- | --- | --- |
+| `turso_status` | `{}` | `TursoStatus` |
+| `turso_connect` | `{ url: string, authToken: string }` | `TursoStatus` |
+| `turso_sync` | `{}` | `TursoSyncSummary` |
+| `turso_disconnect` | `{}` | `null` |
+
+```ts
+type DatabaseMode = "local" | "replica"
+type TursoStatus = {
+  configured: boolean
+  connected: boolean
+  mode: DatabaseMode
+  url: string | null
+  lastSyncedAt: string | null
+}
+type TursoSyncSummary = { syncedAt: string, mode: DatabaseMode }
+```
+
+- `health_check().mode` usa o mesmo `DatabaseMode`. O status consulta o estado local. `configured` indica endereço e token presentes. `connected` indica que há uma réplica aberta. A rede pode cair após a abertura. Consulte `lastSyncedAt` para saber quando a última sincronização terminou com sucesso.
+- Use uma origem `libsql://` ou `https://` com host válido, sem espaços, usuário, senha, caminho, parâmetros ou fragmento. O token deve conter somente caracteres ASCII visíveis, sem espaços. Passe-o somente a `turso_connect`. Não registre nem persista o formulário. O Rust guarda `turso.auth_token` exclusivamente no Gerenciador de Credenciais do Windows. A URL e o horário ficam em `integrations.turso.url` e `integrations.turso.lastSyncedAt`. O prefixo `integrations.turso.*` é reservado e bloqueado em `set_setting`.
+- O banco de trabalho `myhub.db` recebe as migrações 1 a 3 e atende todas as leituras e escritas offline. No modo `replica`, o mesmo estado mantém uma Embedded Replica libSQL em diretório temporário separado. A conexão testa a sincronização e as migrações antes de ativar a réplica. Uma falha de rede na primeira conexão preserva a base e a configuração locais anteriores.
+- A abertura do app tenta carregar a réplica configurada por até três segundos. Se falhar, o app abre em `local`. O agendador tenta sincronizar ao iniciar e a cada dez minutos. Tanto ele quanto `turso_sync` podem reativar a réplica após uma abertura offline. Uma falha não atualiza o horário de sucesso.
+- Os ciclos comparam as sete tabelas e as preferências portáveis com os hashes locais da última sincronização (`_turso_state`). No primeiro ciclo, os registros de ambos os lados são reunidos. Nos demais, alterações e exclusões se propagam nos dois sentidos. Em conflito no mesmo registro, prevalece a versão local. Se o banco local mudar durante o envio, o app cancela a aplicação local e pede nova sincronização. O servidor pode já ter confirmado o envio. As transações de cada banco são independentes.
+- Desconectar remove o token, o endereço, o horário e o estado interno de comparação. Reabre o banco local, preserva os registros e mantém os dados no servidor.
+
+## Backup manual em JSON
+
+| Comando | Argumentos | Retorno |
+| --- | --- | --- |
+| `export_backup_json` | `{}` | `BackupExportResult` |
+| `import_backup_json` | `{ json: string, mode: BackupImportMode }` | `BackupImportSummary` |
+
+```ts
+type BackupImportMode = "merge" | "replace"
+type BackupCounts = {
+  tasks: number
+  calendarEvents: number
+  mediaItems: number
+  games: number
+  spotifyTracks: number
+  notes: number
+  focusSessions: number
+  settings: number
+}
+type BackupExportResult = {
+  json: string
+  suggestedFilename: string
+  counts: BackupCounts
+  exportedAt: string
+}
+type BackupImportSummary = {
+  mode: BackupImportMode
+  counts: BackupCounts
+  importedAt: string
+}
+type BackupPayload = {
+  formatVersion: 1
+  appVersion: string
+  schemaVersion: 3
+  exportedAt: string
+  tasks: Task[]
+  calendarEvents: CalendarEvent[]
+  mediaItems: MediaItem[]
+  games: (GameItem & { statusManual: boolean })[]
+  spotifyTracks: SpotifyTrack[]
+  notes: (Omit<Note, "tags"> & { tagsJson: string })[]
+  focusSessions: FocusSession[]
+  settings: Record<string, unknown>
+}
+```
+
+- A interface escolhe onde salvar ou abrir o arquivo. O IPC só recebe ou devolve o texto JSON, limitado a 25 MiB em UTF-8. A exportação usa uma leitura consistente e retorna JSON indentado, com ordem por chave primária e preferências por nome. O nome sugerido é `myhub-backup-YYYY-MM-DD.json` na data local. O arquivo contém dados pessoais em texto simples.
+- Os registros incluem todas as colunas do esquema 3 em camelCase, inclusive os campos nulos. `tagsJson` contém uma lista de strings serializada em JSON. `statusManual` preserva a escolha manual do status do jogo. As contagens representam registros do arquivo, inclusive atualizações.
+- A exportação e a sincronização excluem credenciais, chaves sensíveis aninhadas, cursores e metadados de integrações, inclusive `integrations.google.syncToken` e `integrations.turso.*`. A única preferência portável de `integrations.*` é `integrations.letterboxd.username`. O backup omite o cofre, o histórico de notificações, as migrações, o índice de busca e o estado da réplica. Uma preferência privada no arquivo rejeita a importação.
+- `merge` atualiza registros pela chave primária ou pela identidade externa e preserva os demais. Eventos usam origem, agenda e ID externo. Mídia usa origem, tipo e ID externo. Jogos usam origem e ID externo. Quando esses campos identificam uma entrada local, o UUID local é preservado. Faixas usam `playedAt`.
+- `replace` substitui as sete tabelas e as preferências portáveis. A configuração local das integrações e o cofre permanecem intactos. Se o Turso estiver conectado, as mudanças também participam do próximo ciclo de sincronização.
+- A importação valida o formato e grava em uma transação `IMMEDIATE`. As tarefas entram antes de notas e sessões vinculadas. As triggers mantêm o FTS5 atualizado. O modo `merge` também reconstrói o índice para corrigir entradas antigas órfãs ou duplicadas. Falhas de validação, de integridade referencial ou de escrita deixam os dados anteriores intactos.
+- Após `import_backup_json`, `turso_connect` ou sincronização bem-sucedida, inclusive em segundo plano, todas as janelas recebem sete eventos `myhub://data-changed`, um para cada entidade (`tasks`, `notes`, `calendar`, `focus`, `media`, `games`, `spotify`).

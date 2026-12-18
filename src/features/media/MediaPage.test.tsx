@@ -209,5 +209,5 @@ it("mantém o cadastro manual de séries acessível quando a busca falha", async
   await user.type(screen.getByLabelText("Título"), "Dark{Enter}");
   expect(await screen.findByText("T1 · E00")).toBeVisible();
   await user.click(button("Música"));
-  expect(screen.getByText(/Spotify chegam na Fase 4/)).toBeVisible();
+  expect(await screen.findByRole("button", { name: "Conectar Spotify" })).toBeVisible();
 });

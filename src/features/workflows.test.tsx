@@ -153,15 +153,14 @@ it("Ctrl+K abre uma tarefa concluída e destaca uma nota arquivada mesmo com out
   const user = start("inicio");
   await user.keyboard("{Control>}k{/Control}arti");
   const dialog = within(screen.getByRole("dialog"));
-  await dialog.findByText("Artigo");
-  await user.click(dialog.getByRole("button", { name: "Tarefa Artigo" }));
+  await user.click(await dialog.findByRole("option", { name: "Artigo Tarefa" }));
   expect(await screen.findByLabelText("Título")).toHaveValue("Artigo");
   expect(button("Tarefas")).toHaveAttribute("aria-current", "page");
   await user.click(button("Fechar"));
   await user.click(button("Brain Dump"));
   await user.type(screen.getByRole("searchbox"), "outro");
   await user.keyboard("{Control>}k{/Control}anot");
-  await user.click(await screen.findByRole("button", { name: "Nota Anotações" }));
+  await user.click(await screen.findByRole("option", { name: "Anotações Nota" }));
   expect(await screen.findByRole("article", { name: "Anotações" })).toHaveFocus();
   expect(screen.getByRole("searchbox")).toHaveValue("");
   expect(screen.getByLabelText("Mostrar arquivadas")).toBeChecked();

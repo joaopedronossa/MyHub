@@ -63,6 +63,8 @@ export function EventDrawer({ date, event, connected, onClose }: {
       return;
     }
     const patch: UpdateCalendarEventInput = { ...input };
+    // O textarea normaliza quebras de linha mesmo sem edição.
+    if ((description ?? "") === (event.description ?? "").replace(/\r\n?/g, "\n")) delete patch.description;
     for (const key of Object.keys(patch) as (keyof UpdateCalendarEventInput)[]) {
       if (patch[key] === event[key]) delete patch[key];
     }
@@ -80,8 +82,9 @@ export function EventDrawer({ date, event, connected, onClose }: {
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={allDay} onChange={(e) => {
               const checked = e.target.checked;
-              if (checked && end.endsWith("T00:00") && end > start) {
-                setEnd(localDateTime(new Date(Date.parse(end) - 1).toISOString()).slice(0, 10) + "T00:00");
+              // Meia-noite é exclusiva no horário e o último dia é inclusivo no formulário.
+              if (end.endsWith("T00:00") && (!checked || end > start)) {
+                setEnd(localDateTime(localDay(new Date(end), checked ? -1 : 1).toISOString()));
               }
               setAllDay(checked);
               setError("");

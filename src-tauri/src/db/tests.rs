@@ -1,6 +1,8 @@
 mod core;
+mod games;
 mod media;
 mod phase4;
+mod phase5;
 
 use super::*;
 use serde_json::json;
@@ -31,7 +33,7 @@ async fn upgrade_from_v1_preserves_existing_media() -> Result<()> {
         ).await?;
     }
     let db = Database::open_local(path).await?;
-    assert_eq!(db.health_info().await?.schema_version, 2);
+    assert_eq!(db.health_info().await?.schema_version, 3);
     let items = db.list_media(Default::default()).await?;
     assert_eq!(items.len(), 1);
     let item = &items[0];
@@ -56,12 +58,12 @@ async fn reopening_preserves_data_and_applies_migration_once() -> Result<()> {
         .await?;
     drop(db);
     let db = Database::open_local(path.clone()).await?;
-    assert_eq!(scalar(&db, "SELECT count(*) FROM _migrations").await?, 2);
+    assert_eq!(scalar(&db, "SELECT count(*) FROM _migrations").await?, 3);
     assert_eq!(db.search_fts("estudar", 5).await?.len(), 1);
     assert_eq!(
         serde_json::to_value(db.health_info().await?)?,
         json!({
-            "ok": true, "appVersion": env!("CARGO_PKG_VERSION"), "schemaVersion": 2,
+            "ok": true, "appVersion": env!("CARGO_PKG_VERSION"), "schemaVersion": 3,
             "dbPath": path, "mode": "local"
         })
     );
@@ -71,12 +73,13 @@ async fn reopening_preserves_data_and_applies_migration_once() -> Result<()> {
 #[tokio::test]
 async fn schema_and_connection_pragmas_are_ready() -> Result<()> {
     let (_dir, db) = fixture().await?;
-    assert_eq!(db.health_info().await?.schema_version, 2);
+    assert_eq!(db.health_info().await?.schema_version, 3);
     for name in [
         "_migrations",
         "tasks",
         "calendar_events",
         "media_items",
+        "games",
         "spotify_tracks",
         "notes",
         "focus_sessions",

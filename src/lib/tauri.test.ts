@@ -166,3 +166,189 @@ it("mantém a prévia independente da rede, evita duplicatas e prioriza filmes a
   expect(invoke).not.toHaveBeenCalled();
   for (const item of await ipc.listMedia()) await ipc.deleteMedia(item.id);
 });
+
+it("encaminha os 17 comandos de agenda, Spotify e notificações conforme o contrato IPC", async () => {
+  vi.stubGlobal("isTauri", true);
+  const ipc = await import("./tauri");
+  const bridge = vi.mocked(invoke).mockResolvedValue(null);
+  const startAt = "2026-07-15T00:00:00-03:00";
+  const endAt = "2026-07-16T00:00:00-03:00";
+  const input = { title: "Seminário", startAt, endAt, allDay: true, syncToGoogle: true };
+  const patch = { description: null, color: null };
+  const config = { enabled: true, taskReminders: false, eventLeadMin: 30 };
+  await ipc.listCalendarEvents(startAt, endAt);
+  await ipc.createCalendarEvent(input);
+  await ipc.updateCalendarEvent("e", patch);
+  await ipc.deleteCalendarEvent("e");
+  await ipc.googleCalendarStatus();
+  await ipc.googleCalendarConnect("google-id", "exemplo", "estudos");
+  await ipc.googleCalendarSync();
+  await ipc.googleCalendarDisconnect();
+  await ipc.spotifyStatus();
+  await ipc.spotifyConnect("spotify-id");
+  await ipc.spotifyDisconnect();
+  await ipc.spotifyNowPlaying();
+  await ipc.spotifySyncRecent();
+  await ipc.listRecentTracks(8);
+  await ipc.getNotificationSettings();
+  await ipc.updateNotificationSettings(config);
+  await ipc.sendTestNotification();
+  expect(bridge.mock.calls).toStrictEqual([
+    ["list_calendar_events", { startAt, endAt }],
+    ["create_calendar_event", { input }],
+    ["update_calendar_event", { id: "e", input: patch }],
+    ["delete_calendar_event", { id: "e" }],
+    ["google_calendar_status", {}],
+    ["google_calendar_connect", { clientId: "google-id", clientSecret: "exemplo", calendarId: "estudos" }],
+    ["google_calendar_sync", {}], ["google_calendar_disconnect", {}],
+    ["spotify_status", {}], ["spotify_connect", { clientId: "spotify-id" }],
+    ["spotify_disconnect", {}], ["spotify_now_playing", {}],
+    ["spotify_sync_recent", {}], ["list_recent_tracks", { limit: 8 }],
+    ["get_notification_settings", {}], ["update_notification_settings", { config }],
+    ["send_test_notification", {}],
+  ]);
+});
+
+it("reúne eventos da agenda e da captura na prévia, respeitando interseção, ordem e edição parcial", async () => {
+  const ipc = await import("./tauri");
+  const startAt = "2031-07-15T00:00:00-03:00";
+  const endAt = "2031-07-16T00:00:00-03:00";
+  const capture = await ipc.quickCaptureSubmit({ mode: "event", text: "Aula", startAt: "2031-07-15T13:00:00Z" });
+  if (capture.mode !== "event") throw new Error("Esperava um evento da captura rápida.");
+  const overnight = await ipc.createCalendarEvent({
+    title: "Plantão", description: "Sala 2", color: "4", startAt: "2031-07-14T23:00:00-03:00", endAt: "2031-07-15T01:00:00-03:00",
+  });
+  const allDay = await ipc.createCalendarEvent({ title: "Festival", allDay: true, startAt, endAt, syncToGoogle: true });
+  const before = await ipc.createCalendarEvent({ title: "Véspera", startAt: overnight.startAt, endAt: startAt });
+  const after = await ipc.createCalendarEvent({ title: "Depois", startAt: endAt, endAt: "2031-07-16T10:00:00Z" });
+  expect(allDay.source).toBe("local");
+  expect(await ipc.listCalendarEvents(startAt, endAt)).toMatchObject([
+    allDay, overnight, { id: capture.event.id, title: "Aula", source: "local", allDay: false, endAt: "2031-07-15T14:00:00.000Z" },
+  ]);
+  const updated = await ipc.updateCalendarEvent(overnight.id, { description: null });
+  expect(updated).toEqual({ ...overnight, description: null });
+  await expect(ipc.updateCalendarEvent(overnight.id, { endAt: overnight.startAt })).rejects.toThrow();
+  await expect(ipc.createCalendarEvent({ title: " ", startAt, endAt })).rejects.toThrow();
+  await ipc.deleteCalendarEvent(capture.event.id);
+  expect(await ipc.listCalendarEvents(startAt, endAt)).toEqual([allDay, updated]);
+  for (const item of [overnight, allDay, before, after]) await ipc.deleteCalendarEvent(item.id);
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("na prévia, mantém integrações desconectadas e valida preferências sem enviar notificações", async () => {
+  const ipc = await import("./tauri");
+  expect(await ipc.googleCalendarStatus()).toMatchObject({ connected: false, calendarId: "primary" });
+  expect(await ipc.spotifyStatus()).toMatchObject({ connected: false, clientId: null });
+  expect(await ipc.spotifyNowPlaying()).toBeNull();
+  expect(await ipc.listRecentTracks()).toEqual([]);
+  await expect(ipc.googleCalendarConnect("id")).rejects.toThrow(/Abra o aplicativo/);
+  await expect(ipc.googleCalendarSync()).rejects.toThrow(/Abra o aplicativo/);
+  await expect(ipc.spotifyConnect("id")).rejects.toThrow(/Abra o aplicativo/);
+  await expect(ipc.spotifySyncRecent()).rejects.toThrow(/Abra o aplicativo/);
+  await expect(ipc.sendTestNotification()).rejects.toThrow(/Abra o aplicativo/);
+  const initial = await ipc.getNotificationSettings();
+  expect(initial).toEqual({ enabled: true, taskReminders: true, eventLeadMin: 15 });
+  const config = { enabled: false, taskReminders: false, eventLeadMin: 120 };
+  expect(await ipc.updateNotificationSettings(config)).toEqual(config);
+  for (const eventLeadMin of [4, 5.5, 121]) {
+    await expect(ipc.updateNotificationSettings({ ...config, eventLeadMin })).rejects.toThrow(/5 e 120/);
+  }
+  expect(await ipc.getNotificationSettings()).toEqual(config);
+  await ipc.updateNotificationSettings(initial);
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("encaminha os 14 comandos de jogos, Steam e Xbox conforme o contrato IPC", async () => {
+  vi.stubGlobal("isTauri", true);
+  const ipc = await import("./tauri");
+  const bridge = vi.mocked(invoke).mockResolvedValue(null);
+  const filter = { source: "steam" as const, status: "active" as const };
+  const input = { title: "Hades", platform: "PC", status: "active" as const, playtimeMinutes: 120 };
+  const patch = { status: "done" as const, rating: 5 };
+  await ipc.listGames(filter);
+  await ipc.getGameNow();
+  await ipc.createGame(input);
+  await ipc.updateGame("g1", patch);
+  await ipc.deleteGame("g1");
+  await ipc.gamesNowPlaying();
+  await ipc.steamStatus();
+  await ipc.steamConnect("steam-key", "joao");
+  await ipc.steamSync();
+  await ipc.steamDisconnect();
+  await ipc.xboxStatus();
+  await ipc.xboxConnect("xbox-key");
+  await ipc.xboxSync();
+  await ipc.xboxDisconnect();
+  expect(bridge.mock.calls).toStrictEqual([
+    ["list_games", { filter }],
+    ["get_game_now", {}],
+    ["create_game", { input }],
+    ["update_game", { id: "g1", input: patch }],
+    ["delete_game", { id: "g1" }],
+    ["games_now_playing", {}],
+    ["steam_status", {}],
+    ["steam_connect", { apiKey: "steam-key", steamIdOrVanity: "joao" }],
+    ["steam_sync", {}],
+    ["steam_disconnect", {}],
+    ["xbox_status", {}],
+    ["xbox_connect", { apiKey: "xbox-key" }],
+    ["xbox_sync", {}],
+    ["xbox_disconnect", {}],
+  ]);
+});
+
+it("encaminha os seis contratos de réplica e backup com os argumentos do IPC", async () => {
+  vi.stubGlobal("isTauri", true);
+  const ipc = await import("./tauri");
+  const url = "libsql://teste.turso.io";
+  const json = '{"formatVersion":1}';
+  const bridge = vi.mocked(invoke).mockResolvedValue(null);
+  await ipc.tursoStatus();
+  await ipc.tursoConnect(url, "temporario");
+  await ipc.tursoSync();
+  await ipc.tursoDisconnect();
+  await ipc.exportBackupJson();
+  await ipc.importBackupJson(json, "replace");
+  expect(bridge.mock.calls).toStrictEqual([
+    ["turso_status", {}],
+    ["turso_connect", { url, authToken: "temporario" }],
+    ["turso_sync", {}],
+    ["turso_disconnect", {}],
+    ["export_backup_json", {}],
+    ["import_backup_json", { json, mode: "replace" }],
+  ]);
+});
+
+it("na prévia, mantém o Turso desconectado e confere backups em memória sem credenciais", async () => {
+  const ipc = await import("./tauri");
+  expect(await ipc.tursoStatus()).toEqual({
+    configured: false, connected: false, url: null, lastSyncedAt: null, mode: "local",
+  });
+  await expect(ipc.tursoConnect("libsql://teste.turso.io", "temporario")).rejects.toThrow("Abra o aplicativo para usar este recurso.");
+  await expect(ipc.tursoSync()).rejects.toThrow("Abra o aplicativo para usar este recurso.");
+  expect(await ipc.tursoDisconnect()).toBeNull();
+  await setSetting("focus.preset", "25/5");
+  await setSetting("integrations.turso.url", "endereco-privado");
+  await setSetting("objeto", { nested: [{ api_key: "valor-privado" }] });
+  const note = await ipc.createNote({ content: "Leituras", tags: ["livros"] });
+  const game = await ipc.createGame({ title: "Portal" });
+  const result = await ipc.exportBackupJson();
+  expect(result.suggestedFilename).toMatch(/^myhub-backup-\d{4}-\d{2}-\d{2}\.json$/);
+  const data = JSON.parse(result.json);
+  expect(data).toMatchObject({ formatVersion: 1, schemaVersion: 3, exportedAt: result.exportedAt });
+  expect(data.settings["focus.preset"]).toEqual("25/5");
+  expect(result.json).not.toMatch(/privado|temporario/);
+  expect(data.notes).toContainEqual(expect.objectContaining({ id: note.id, tagsJson: '["livros"]' }));
+  expect(data.games).toContainEqual(expect.objectContaining({ id: game.id, statusManual: true }));
+  expect(result.counts).toMatchObject({ games: data.games.length, notes: data.notes.length, tasks: data.tasks.length });
+  for (const mode of ["merge", "replace"] as const) {
+    await expect(ipc.importBackupJson(result.json, mode)).resolves.toMatchObject({ mode, counts: result.counts });
+  }
+  for (const invalid of ["{", "{}", JSON.stringify({ ...data, schemaVersion: 1 }),
+    JSON.stringify({ ...data, notes: [null] }), JSON.stringify({ ...data, settings: { authToken: "privado" } })]) {
+    await expect(ipc.importBackupJson(invalid, "replace")).rejects.toThrow(/backup JSON/);
+  }
+  await ipc.deleteGame(game.id);
+  await ipc.deleteNote(note.id);
+  expect(invoke).not.toHaveBeenCalled();
+});

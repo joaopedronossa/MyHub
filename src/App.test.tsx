@@ -1,7 +1,8 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "@/App";
-import { getMediaNow, googleCalendarStatus, listCalendarEvents, listMedia } from "@/lib/tauri";
+import { getGameNow, gamesNowPlaying, getNotificationSettings, listGames, listRecentTracks, spotifyStatus, steamStatus, xboxStatus } from "@/lib/tauri";
+import { getMediaNow, googleCalendarStatus, listCalendarEvents, listMedia, tursoStatus } from "@/lib/tauri";
 import { healthCheck, listNotes, listSettings, listTasks, listTodayFocus, searchLocal, setSetting } from "@/lib/tauri";
 import { useFocusStore } from "@/stores/focusStore";
 import { useUIStore } from "@/stores/uiStore";
@@ -19,6 +20,11 @@ beforeEach(() => {
   vi.mocked(listTodayFocus).mockResolvedValue({ tasks: [], overdueCount: 0, todayTotal: 0 });
   vi.mocked(listTasks).mockResolvedValue([]);
   vi.mocked(listCalendarEvents).mockResolvedValue([]);
+  vi.mocked(spotifyStatus).mockResolvedValue({
+    connected: false, clientId: null, lastSyncedAt: null, redirectUri: "http://127.0.0.1:43821/oauth/spotify/callback",
+  });
+  vi.mocked(listRecentTracks).mockResolvedValue([]);
+  vi.mocked(getNotificationSettings).mockResolvedValue({ enabled: true, taskReminders: true, eventLeadMin: 15 });
   vi.mocked(googleCalendarStatus).mockResolvedValue({
     connected: false, hasClientId: false, hasClientSecret: false, calendarId: "primary",
     lastSyncedAt: null, redirectUri: "http://127.0.0.1:43821/oauth/google/callback",
@@ -26,7 +32,19 @@ beforeEach(() => {
   vi.mocked(listNotes).mockResolvedValue([]);
   vi.mocked(listMedia).mockResolvedValue([]);
   vi.mocked(getMediaNow).mockResolvedValue({ book: null, series: null, movie: null });
+  vi.mocked(listGames).mockResolvedValue([]);
+  vi.mocked(getGameNow).mockResolvedValue(null);
+  vi.mocked(gamesNowPlaying).mockResolvedValue([]);
+  vi.mocked(steamStatus).mockResolvedValue({
+    connected: false, steamId: null, personaName: null, avatarUrl: null, profileUrl: null, lastSyncedAt: null,
+  });
+  vi.mocked(xboxStatus).mockResolvedValue({
+    connected: false, xuid: null, gamertag: null, gamerscore: null, avatarUrl: null, lastSyncedAt: null,
+  });
   vi.mocked(healthCheck).mockResolvedValue(health);
+  vi.mocked(tursoStatus).mockResolvedValue({
+    connected: false, configured: false, mode: "local", url: null, lastSyncedAt: null,
+  });
   vi.mocked(listSettings).mockResolvedValue({ "focus.preset": "45/10" });
   vi.mocked(setSetting).mockResolvedValue(undefined);
   vi.mocked(searchLocal).mockResolvedValue([]);
@@ -65,12 +83,13 @@ it("limita o painel a cinco cards e mostra a semana atual e as quatro mídias", 
   for (const [name, message] of [
     ["Série", "Nenhuma série em andamento."],
     ["Filme", "Nenhum filme registrado."],
+    ["Jogo", "Nenhum jogo registrado."],
     ["Música", "Nenhuma música recente."],
     ["Livro", "Nenhum livro em leitura."],
   ]) {
     await user.click(button(name));
     expect(button(name)).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText(message)).toBeVisible();
+    expect(await screen.findByText(message)).toBeVisible();
   }
 });
 
@@ -83,7 +102,7 @@ it("encaminha as ações rápidas e abre o foco livre sem a navegação", async 
   expect(await screen.findByText("45:00")).toBeVisible();
   expect(screen.queryByRole("navigation")).toBeNull();
   await user.keyboard("{Control>}k{/Control}");
-  expect(screen.queryByRole("searchbox")).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Paleta de comandos" })).toBeNull();
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog")).toBeNull();
   for (const [action, page] of [["Tarefa", "Tarefas"], ["Evento", "Agenda"], ["Nota", "Brain Dump"]]) {
@@ -143,8 +162,8 @@ it("abre a busca com Ctrl+K, consulta tarefas e notas e fecha com Esc", async ()
   render(<App />);
   button("Início").focus();
   await user.keyboard("{Control>}k{/Control}");
-  const dialog = within(screen.getByRole("dialog", { name: "Busca local" }));
-  expect(dialog.getByRole("searchbox")).toHaveFocus();
+  const dialog = within(screen.getByRole("dialog", { name: "Paleta de comandos" }));
+  expect(dialog.getByRole("combobox")).toHaveFocus();
   await user.keyboard("ler");
   expect(await dialog.findByText("Ler livro")).toBeVisible();
   expect(searchLocal).toHaveBeenCalledWith("ler");
@@ -153,7 +172,7 @@ it("abre a busca com Ctrl+K, consulta tarefas e notas e fecha com Esc", async ()
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(button("Início")).toHaveFocus();
   await user.click(button("Buscar"));
-  expect(screen.getByRole("searchbox")).toHaveValue("");
+  expect(screen.getByRole("combobox")).toHaveValue("");
   await user.keyboard("xyz");
-  expect(await screen.findByText("Nenhuma tarefa ou nota encontrada.")).toBeVisible();
+  expect(await screen.findByText("Nenhuma tarefa, nota ou ação encontrada.")).toBeVisible();
 });
