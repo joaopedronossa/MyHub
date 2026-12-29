@@ -150,9 +150,6 @@ pub fn start(app: &AppHandle) {
             if steam_res.is_err() {
                 tracing::warn!("Não foi possível sincronizar os jogos da Steam.")
             }
-            if xbox_res.is_err() {
-                tracing::warn!("Não foi possível sincronizar os jogos do Xbox.")
-            }
             if game_covers(&handle).await.is_err() {
                 tracing::warn!("Não foi possível preencher capas ausentes dos jogos.")
             }
