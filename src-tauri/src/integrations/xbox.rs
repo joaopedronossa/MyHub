@@ -12,10 +12,20 @@ use crate::{
 use reqwest::StatusCode;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const OPENXBL_BASE: &str = "https://api.xbl.io/v2";
-const XBOX_PRESENCE_TTL: Duration = Duration::from_secs(45);
+
+fn rate_limit_error() -> AppError {
+    AppError::Validation(
+        "Limite temporário da API OpenXBL atingido. Tente novamente mais tarde.".into(),
+    )
+}
+
+#[derive(Deserialize)]
+struct OpenXblResponseCode {
+    code: Option<u64>,
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -181,10 +191,7 @@ fn unwrap_content(body: &str) -> Result<Value> {
             ));
         }
         if code == 429 {
-            return Err(AppError::Validation(
-                "Limite temporário da API OpenXBL atingido. Tente novamente em alguns minutos."
-                    .into(),
-            ));
+            return Err(rate_limit_error());
         }
         if code >= 400 {
             return Err(AppError::Validation(
@@ -245,10 +252,7 @@ pub(crate) fn parse_titles(body: &str) -> Result<Vec<SyncedGameEntry>> {
             external_id: external_id.to_owned(),
             title: title.to_owned(),
             platform: Some(format_platforms(&raw.devices)),
-            cover_url: raw
-                .display_image
-                .as_deref()
-                .and_then(normalize_cover_url),
+            cover_url: raw.display_image.as_deref().and_then(normalize_cover_url),
             external_url: None,
             playtime_minutes: 0,
             playtime_recent_minutes: 0,
@@ -324,9 +328,19 @@ pub(crate) fn parse_presence(body: &str) -> Option<GameNowPlaying> {
 
 impl IntegrationsState {
     async fn xbox_get(&self, path: &str, api_key: &str) -> Result<String> {
+        self.xbox_get_at(OPENXBL_BASE, path, api_key).await
+    }
+
+    async fn xbox_get_at(&self, base: &str, path: &str, api_key: &str) -> Result<String> {
+        // Todas as rotas (presença, perfil e conquistas) compartilham o orçamento.
+        // O lock também impede que outra chamada comece antes de observar um 429.
+        let mut rate_limit = self.xbox_rate_limit.lock().await;
+        if !rate_limit.try_acquire(Instant::now()) {
+            return Err(rate_limit_error());
+        }
         let response = self
             .http
-            .get(format!("{OPENXBL_BASE}{path}"))
+            .get(format!("{base}{path}"))
             .header("X-Authorization", api_key)
             .header("Accept", "application/json")
             .header("Accept-Language", "pt-BR,en-US;q=0.9")
@@ -338,6 +352,19 @@ impl IntegrationsState {
                         .into(),
                 )
             })?;
+        let retry_after_seconds = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| {
+                value.parse::<u64>().ok().or_else(|| {
+                    chrono::DateTime::parse_from_rfc2822(value)
+                        .ok()
+                        .map(|date| {
+                            (date.timestamp() - chrono::Utc::now().timestamp()).max(0) as u64
+                        })
+                })
+            });
         match response.status() {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                 return Err(AppError::Validation(
@@ -345,10 +372,8 @@ impl IntegrationsState {
                 ));
             }
             StatusCode::TOO_MANY_REQUESTS => {
-                return Err(AppError::Validation(
-                    "Limite temporário da API OpenXBL atingido. Tente novamente em alguns minutos."
-                        .into(),
-                ));
+                rate_limit.on_rate_limited(Instant::now(), retry_after_seconds);
+                return Err(rate_limit_error());
             }
             status if !status.is_success() => {
                 return Err(AppError::Validation(
@@ -362,7 +387,17 @@ impl IntegrationsState {
         if body.len() > 8 * 1024 * 1024 {
             return Err(invalid_response());
         }
-        String::from_utf8(body.to_vec()).map_err(|_| invalid_response())
+        let body = String::from_utf8(body.to_vec()).map_err(|_| invalid_response())?;
+        // O OpenXBL também pode devolver o código de erro no envelope JSON.
+        if serde_json::from_str::<OpenXblResponseCode>(&body)
+            .ok()
+            .and_then(|envelope| envelope.code)
+            == Some(429)
+        {
+            rate_limit.on_rate_limited(Instant::now(), retry_after_seconds);
+            return Err(rate_limit_error());
+        }
+        Ok(body)
     }
 
     pub async fn xbox_status(&self, db: &Database) -> Result<XboxStatus> {
@@ -400,7 +435,7 @@ impl IntegrationsState {
         ])
         .await?;
         let _ = self.sync_xbox(db).await;
-        *self.xbox_presence_cache.lock().await = None;
+        self.xbox_presence_cache.lock().await.clear();
         self.xbox_status(db).await
     }
 
@@ -428,21 +463,27 @@ impl IntegrationsState {
     }
 
     pub async fn xbox_now_playing(&self, db: &Database) -> Result<Option<GameNowPlaying>> {
+        // Uma única atualização por vez, mesmo com várias janelas do app.
+        let mut cache = self.xbox_presence_cache.lock().await;
         let Some(api_key) = self.secrets.get(XBOX_API_KEY)? else {
             return Ok(None);
         };
-        if let Some((saved_at, cached)) = self.xbox_presence_cache.lock().await.as_ref() {
-            if saved_at.elapsed() < XBOX_PRESENCE_TTL {
-                return Ok(cached.clone());
-            }
+        if let Some(cached) = cache.cached(Instant::now()) {
+            return Ok(cached);
         }
+        // Cache negativo inclusive em falhas de rede/429: não insistir a cada
+        // consulta da interface, nem exibir um jogo antigo como ativo.
+        cache.record(Instant::now(), None);
         let body = self.xbox_get("/presence", &api_key).await?;
         let Some(mut playing) = parse_presence(&body) else {
-            *self.xbox_presence_cache.lock().await = Some((Instant::now(), None));
             return Ok(None);
         };
         if let Ok((cover, in_steam)) = db
-            .find_game_presence_match(GameSource::Xbox, playing.external_id.as_deref(), &playing.title)
+            .find_game_presence_match(
+                GameSource::Xbox,
+                playing.external_id.as_deref(),
+                &playing.title,
+            )
             .await
         {
             if let Some(url) = cover {
@@ -456,13 +497,13 @@ impl IntegrationsState {
         if playing.cover_url.is_none() {
             playing.cover_url = self.resolve_cover_for_title(&playing.title).await;
         }
-        *self.xbox_presence_cache.lock().await = Some((Instant::now(), Some(playing.clone())));
+        cache.record(Instant::now(), Some(playing.clone()));
         Ok(Some(playing))
     }
 
     pub async fn disconnect_xbox(&self, db: &Database) -> Result<()> {
         self.secrets.delete(XBOX_API_KEY)?;
-        *self.xbox_presence_cache.lock().await = None;
+        self.xbox_presence_cache.lock().await.clear();
         db.clear_game_source(GameSource::Xbox, "integrations.xbox.")
             .await
     }
@@ -471,6 +512,57 @@ impl IntegrationsState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn http_and_envelope_429_block_other_endpoints() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        for (status, body) in [
+            ("429 Too Many Requests", "{}"),
+            ("200 OK", r#"{"code":429,"content":null}"#),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                assert!(String::from_utf8_lossy(&request).starts_with("GET /presence "));
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nRetry-After: 7200\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            let clients = super::super::MediaClients::new().unwrap();
+            let mut state = IntegrationsState::new(&clients);
+            state.http = reqwest::Client::builder().no_proxy().build().unwrap();
+            let error = state
+                .xbox_get_at(&base, "/presence", "test-only")
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), rate_limit_error().to_string());
+            server.await.unwrap();
+            // O servidor já foi fechado: a proteção local precisa impedir a
+            // requisição, inclusive para outra rota e sem depender da rede.
+            for path in ["/account", "/achievements", "/presence"] {
+                let error = state
+                    .xbox_get_at(&base, path, "test-only")
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.to_string(), rate_limit_error().to_string());
+            }
+            assert!(!state
+                .xbox_rate_limit
+                .lock()
+                .await
+                .try_acquire(Instant::now() + std::time::Duration::from_secs(3600)));
+        }
+    }
 
     #[test]
     fn parses_openxbl_account_titles_and_presence() {

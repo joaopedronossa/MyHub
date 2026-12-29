@@ -92,6 +92,8 @@ async fn game_covers(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
+const XBOX_SYNC_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
 pub fn start(app: &AppHandle) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -113,15 +115,25 @@ pub fn start(app: &AppHandle) {
     });
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
+        let mut timer = interval(XBOX_SYNC_INTERVAL);
+        timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            timer.tick().await;
+            if xbox(&handle).await.is_err() {
+                tracing::warn!("Não foi possível sincronizar os jogos do Xbox.");
+            }
+        }
+    });
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
         let mut timer = interval(Duration::from_secs(600));
         timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             timer.tick().await;
-            let (calendar, music, steam_res, xbox_res, replica) = tokio::join!(
+            let (calendar, music, steam_res, replica) = tokio::join!(
                 google(&handle),
                 spotify(&handle),
                 steam(&handle),
-                xbox(&handle),
                 turso::scheduled_sync(&handle)
             );
             if replica.is_err() {
@@ -137,9 +149,6 @@ pub fn start(app: &AppHandle) {
             }
             if steam_res.is_err() {
                 tracing::warn!("Não foi possível sincronizar os jogos da Steam.")
-            }
-            if xbox_res.is_err() {
-                tracing::warn!("Não foi possível sincronizar os jogos do Xbox.")
             }
             if game_covers(&handle).await.is_err() {
                 tracing::warn!("Não foi possível preencher capas ausentes dos jogos.")
