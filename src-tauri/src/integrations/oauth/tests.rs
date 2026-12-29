@@ -115,6 +115,7 @@ async fn refresh_and_disconnect_keep_private_values_out_of_settings() -> Result<
         xbox: Mutex::default(),
         covers: Mutex::default(),
         cover_attempts: Mutex::default(),
+        xbox_rate_limit: Mutex::default(),
         xbox_presence_cache: Mutex::default(),
         flow: Flow::default(),
     };

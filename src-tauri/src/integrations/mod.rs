@@ -8,6 +8,7 @@ pub mod spotify;
 pub mod steam;
 pub mod tvmaze;
 pub mod xbox;
+mod xbox_rate_limit;
 
 use crate::{
     db::games::GameNowPlaying,
@@ -31,7 +32,8 @@ pub struct IntegrationsState {
     pub xbox: Mutex<()>,
     pub covers: Mutex<()>,
     pub(crate) cover_attempts: Mutex<HashSet<String>>,
-    pub(crate) xbox_presence_cache: Mutex<Option<(Instant, Option<GameNowPlaying>)>>,
+    xbox_rate_limit: Mutex<xbox_rate_limit::XboxRateLimit>,
+    xbox_presence_cache: Mutex<xbox_rate_limit::PresenceCache<GameNowPlaying>>,
     pub flow: oauth::Flow,
 }
 
@@ -46,6 +48,7 @@ impl IntegrationsState {
             xbox: Mutex::default(),
             covers: Mutex::default(),
             cover_attempts: Mutex::default(),
+            xbox_rate_limit: Mutex::default(),
             xbox_presence_cache: Mutex::default(),
             flow: Default::default(),
         }

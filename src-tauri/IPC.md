@@ -378,6 +378,7 @@ O banco local usa o esquema 3 com a tabela `games`. As chaves da Steam Web API (
 | `xbox_sync` | `{}` | `GameSyncSummary` |
 | `xbox_disconnect` | `{}` | `null` |
 
+- OpenXBL: presença em cache por 5 minutos (inclusive ausência de jogo/falha), sincronização automática da biblioteca Xbox a cada hora, sincronização manual preservada. Todas as rotas têm limite de 60 tentativas por janela móvel de uma hora por instância do app e pausa de pelo menos uma hora após HTTP 429 ou código 429 no JSON (respeitando Retry-After maior). A Steam e as demais integrações mantêm seus intervalos.
 - `steam_connect` aceita SteamID64 (17 dígitos), URL completa do perfil ou nome personalizado (resolvido via `ResolveVanityURL`). `xbox_connect` usa chave pessoal da API OpenXBL v2 (`api.xbl.io/v2`).
 - Alterações manuais de `status` e `rating` em jogos sincronizados são preservadas nas próximas sincronizações. Desconectar Steam ou Xbox remove a chave do `keyring`, os metadados `integrations.steam.*`/`integrations.xbox.*` e apenas os jogos sincronizados daquela plataforma.
 - `create_media`, `update_media`, `advance_media_progress`, `delete_media` e `sync_letterboxd` emitem `{ entity: "media" }` após sucesso para atualizar a biblioteca e o resumo do painel.
